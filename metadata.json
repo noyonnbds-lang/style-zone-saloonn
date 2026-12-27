@@ -1,0 +1,6 @@
+{
+  "name": "Crown & Blade",
+  "description": "Premium salon booking web application with dedicated Customer, Barber, and Admin portals, real-time schedule management, and conflict-free appointment booking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
