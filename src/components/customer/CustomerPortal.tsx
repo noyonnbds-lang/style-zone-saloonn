@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   Search,
@@ -67,6 +67,15 @@ export const CustomerPortal: React.FC = () => {
   const [avatarUrl, setAvatarUrl] = useState(
     currentCustomer?.avatarUrl || currentUser?.avatarUrl || ''
   );
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  useEffect(() => {
+    if (!currentCustomer) return;
+    setFullName(currentCustomer.fullName || '');
+    setPhone(currentCustomer.phone || '');
+    setGender(currentCustomer.gender || 'Male');
+    setAvatarUrl(currentCustomer.avatarUrl || '');
+  }, [currentCustomer?.id, currentCustomer?.updatedAt]);
 
   const myAppointments = useMemo(
     () =>
@@ -543,14 +552,17 @@ export const CustomerPortal: React.FC = () => {
 
       {activeTab === 'profile' && (
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            updateCustomerProfile({
+            if (savingProfile) return;
+            setSavingProfile(true);
+            await updateCustomerProfile({
               fullName,
               phone,
               gender,
               avatarUrl: avatarUrl || undefined,
             });
+            setSavingProfile(false);
           }}
           className="max-w-xl space-y-5 border border-black/10 bg-white p-6 sm:p-8"
         >
@@ -560,7 +572,8 @@ export const CustomerPortal: React.FC = () => {
                 src={avatarUrl}
                 alt={fullName}
                 label={fullName}
-                variant="barber"
+                variant="customer"
+                compact
                 className="h-full w-full object-cover"
               />
             </div>
@@ -605,9 +618,10 @@ export const CustomerPortal: React.FC = () => {
           </div>
           <button
             type="submit"
-            className="bg-[#061C5C] px-6 py-3 text-sm font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+            disabled={savingProfile}
+            className="bg-[#061C5C] px-6 py-3 text-sm font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C] disabled:opacity-60"
           >
-            Save Profile
+            {savingProfile ? 'Saving...' : 'Save Profile'}
           </button>
         </form>
       )}

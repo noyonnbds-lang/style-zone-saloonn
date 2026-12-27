@@ -55,7 +55,10 @@ export const DashboardShell: React.FC<DashboardShellProps> = ({
   const [notifOpen, setNotifOpen] = useState(false);
 
   const myNotifications = notifications.filter(
-    (n) => currentUser && n.recipientId === currentUser.id
+    (n) =>
+      currentUser &&
+      (n.recipientId === currentUser.id ||
+        (currentUser.role === 'admin' && n.recipientRole === 'admin'))
   );
   const unreadCount = myNotifications.filter((n) => !n.isRead).length;
 

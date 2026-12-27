@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Upload, Check, Lock, Trash2 } from 'lucide-react';
 import { AVAILABLE_SKILLS, NATIONALITIES } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
@@ -34,6 +34,19 @@ export const BarberOnboarding: React.FC = () => {
     currentBarber?.portfolioImages || []
   );
   const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!currentBarber) return;
+    if (currentBarber.fullName && !fullName) setFullName(currentBarber.fullName);
+    if (currentBarber.phone && !phone) setPhone(currentBarber.phone);
+    if (currentBarber.qid && !qid) setQid(currentBarber.qid);
+    if (currentBarber.dateOfBirth && !dateOfBirth) setDateOfBirth(currentBarber.dateOfBirth);
+    if (currentBarber.avatarUrl && !avatarUrl) setAvatarUrl(currentBarber.avatarUrl);
+    if (currentBarber.portfolioImages?.length && portfolioImages.length === 0) {
+      setPortfolioImages(currentBarber.portfolioImages);
+    }
+  }, [currentBarber?.id, currentBarber?.updatedAt]);
 
   if (!currentBarber) return null;
 
@@ -53,7 +66,7 @@ export const BarberOnboarding: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 420, 0.65);
+      const compressed = await compressImageFile(file, 360, 0.6);
       setAvatarUrl(compressed);
     } catch {
       setError('Could not process profile photo. Try a smaller JPG/PNG.');
@@ -64,8 +77,10 @@ export const BarberOnboarding: React.FC = () => {
     const files = Array.from(e.target.files || []).slice(0, 6);
     for (const file of files) {
       try {
-        const compressed = await compressImageFile(file, 380, 0.58);
-        setPortfolioImages((prev) => [...prev.slice(0, 5), compressed]);
+        const compressed = await compressImageFile(file, 320, 0.52);
+        if (compressed.length <= 120000) {
+          setPortfolioImages((prev) => [...prev.slice(0, 5), compressed]);
+        }
       } catch {
         // Skip unreadable image
       }
@@ -74,6 +89,7 @@ export const BarberOnboarding: React.FC = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (submitting) return;
     setError('');
     if (!fullName.trim() || !phone.trim() || !qid.trim()) {
       setError('Full name, phone number, and Qatar ID (QID) are required.');
@@ -88,6 +104,7 @@ export const BarberOnboarding: React.FC = () => {
       return;
     }
 
+    setSubmitting(true);
     const res = await saveBarberProfile({
       fullName,
       phone,
@@ -105,6 +122,7 @@ export const BarberOnboarding: React.FC = () => {
       workingDays,
       completeOnboarding: true,
     });
+    setSubmitting(false);
     if (!res.ok) setError(res.error || 'Could not save profile.');
   };
 
@@ -167,7 +185,12 @@ export const BarberOnboarding: React.FC = () => {
                 />
               </label>
               <p className="text-xs text-black/55">
-                Account: <span className="font-mono text-[#0D0D0F]">{currentBarber.email}</span>
+                Account:{' '}
+                <span className="font-mono text-[#0D0D0F]">
+                  {currentBarber.email.endsWith('@phone.stylezonesaloon.com')
+                    ? currentBarber.phone || 'Phone Account'
+                    : currentBarber.email}
+                </span>
               </p>
             </div>
           </div>
@@ -394,9 +417,12 @@ export const BarberOnboarding: React.FC = () => {
 
           <button
             type="submit"
-            className="w-full bg-[#061C5C] px-6 py-3.5 text-sm font-semibold text-white hover:bg-[#0D0D0F]"
+            disabled={submitting}
+            className="w-full bg-[#061C5C] px-6 py-3.5 text-sm font-semibold text-white hover:bg-[#0D0D0F] disabled:opacity-60"
           >
-            Submit Profile to Admin &amp; Enter Dashboard
+            {submitting
+              ? 'Submitting to Admin...'
+              : 'Submit Profile to Admin & Enter Dashboard'}
           </button>
         </form>
       </div>

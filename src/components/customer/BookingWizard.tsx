@@ -324,82 +324,105 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                 </p>
               </div>
 
-              <div className="grid gap-4 sm:grid-cols-2">
-                {approvedBarbers.map((barber) => {
-                  const isSelected = barber.id === selectedBarberId;
-                  const sched = schedules[barber.id];
-                  return (
-                    <button
-                      key={barber.id}
-                      type="button"
-                      onClick={() => setSelectedBarberId(barber.id)}
-                      className={`flex flex-col border p-4 text-left transition-colors ${
-                        isSelected
-                          ? 'border-[#B8924A] bg-[#F8F4EB]'
-                          : 'border-black/15 bg-white hover:border-black/40'
-                      }`}
-                    >
-                      <div className="flex items-center gap-3">
-                        <div className="h-14 w-14 shrink-0 overflow-hidden bg-[#16161A]">
-                          <MediaFallback
-                            src={barber.avatarUrl}
-                            alt={barber.fullName}
-                            label={barber.fullName}
-                            variant="barber"
-                            className="h-full w-full object-cover object-top"
-                          />
+              {approvedBarbers.length === 0 ? (
+                <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-5 py-8 text-center">
+                  <p className="font-display text-lg font-semibold text-[#0D0D0F]">
+                    No approved barbers available yet
+                  </p>
+                  <p className="mt-1 text-xs text-black/60">
+                    Registered barbers appear here automatically once Admin approves their profile.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid gap-4 sm:grid-cols-2">
+                  {approvedBarbers.map((barber) => {
+                    const isSelected = barber.id === selectedBarberId;
+                    const sched = schedules[barber.id];
+                    return (
+                      <button
+                        key={barber.id}
+                        type="button"
+                        onClick={() => setSelectedBarberId(barber.id)}
+                        className={`flex flex-col border p-4 text-left transition-colors ${
+                          isSelected
+                            ? 'border-[#B8924A] bg-[#F8F4EB]'
+                            : 'border-black/15 bg-white hover:border-black/40'
+                        }`}
+                      >
+                        <div className="flex items-center gap-3">
+                          <div className="h-14 w-14 shrink-0 overflow-hidden bg-[#16161A]">
+                            <MediaFallback
+                              src={barber.avatarUrl}
+                              alt={barber.fullName}
+                              label={barber.fullName}
+                              variant="barber"
+                              compact
+                              className="h-full w-full object-cover object-top"
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <p className="truncate font-display text-lg font-semibold text-[#0D0D0F]">
+                              {barber.fullName}
+                            </p>
+                            <p className="truncate text-xs text-black/65">
+                              {barber.gender} · <span className="font-mono">{barber.phone}</span>
+                            </p>
+                            <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#061C5C] tabular-nums">
+                              Rate: {barber.rateQar} QAR
+                            </p>
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <p className="truncate font-display text-lg font-semibold text-[#0D0D0F]">
-                            {barber.fullName}
-                          </p>
-                          <p className="truncate text-xs text-black/65">
-                            {barber.gender} · <span className="font-mono">{barber.phone}</span>
-                          </p>
-                          <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#061C5C] tabular-nums">
-                            Rate: {barber.rateQar} QAR
-                          </p>
+                        <div className="mt-3 border-t border-black/10 pt-2.5 text-xs text-black/60">
+                          {formatAvailableDaysSummary(sched)} ·{' '}
+                          <span className="font-mono tabular-nums">{formatHoursSummary(sched)}</span>
                         </div>
-                      </div>
-                      <div className="mt-3 border-t border-black/10 pt-2.5 text-xs text-black/60">
-                        {formatAvailableDaysSummary(sched)} ·{' '}
-                        <span className="font-mono tabular-nums">{formatHoursSummary(sched)}</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               <div className="pt-2">
                 <label className="mb-2 block text-xs font-semibold text-[#0D0D0F]">
                   Select Service
                 </label>
-                <div className="grid gap-2 sm:grid-cols-2">
-                  {activeServices.map((svc) => {
-                    const active = svc.id === selectedServiceId;
-                    return (
-                      <button
-                        key={svc.id}
-                        type="button"
-                        onClick={() => setSelectedServiceId(svc.id)}
-                        className={`flex items-center justify-between border px-4 py-3 text-left text-sm transition-colors ${
-                          active
-                            ? 'border-[#0D0D0F] bg-[#0D0D0F] text-white'
-                            : 'border-black/15 bg-white text-[#0D0D0F] hover:border-[#B8924A]'
-                        }`}
-                      >
-                        <span className="font-medium">{svc.name}</span>
-                        <span
-                          className={`font-mono text-xs tabular-nums ${
-                            active ? 'text-[#D4B06A]' : 'text-black/60'
+                {activeServices.length === 0 ? (
+                  <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-5 py-6 text-center">
+                    <p className="text-sm font-semibold text-[#0D0D0F]">
+                      No services published yet
+                    </p>
+                    <p className="mt-1 text-xs text-black/60">
+                      Ask the salon Admin to add services or load starter services in QAR.
+                    </p>
+                  </div>
+                ) : (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    {activeServices.map((svc) => {
+                      const active = svc.id === selectedServiceId;
+                      return (
+                        <button
+                          key={svc.id}
+                          type="button"
+                          onClick={() => setSelectedServiceId(svc.id)}
+                          className={`flex items-center justify-between border px-4 py-3 text-left text-sm transition-colors ${
+                            active
+                              ? 'border-[#0D0D0F] bg-[#0D0D0F] text-white'
+                              : 'border-black/15 bg-white text-[#0D0D0F] hover:border-[#B8924A]'
                           }`}
                         >
-                          {svc.price} QAR · {svc.durationMinutes}m
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                          <span className="font-medium">{svc.name}</span>
+                          <span
+                            className={`font-mono text-xs tabular-nums ${
+                              active ? 'text-[#D4B06A]' : 'text-black/60'
+                            }`}
+                          >
+                            {svc.price} QAR · {svc.durationMinutes}m
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -693,6 +716,9 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             {step < 5 && (
               <button
                 type="button"
+                disabled={
+                  step === 1 && (approvedBarbers.length === 0 || activeServices.length === 0)
+                }
                 onClick={() => {
                   setError('');
                   if (step === 1 && (!selectedBarberId || !selectedServiceId)) {
@@ -713,7 +739,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   }
                   setStep((s) => Math.min(5, s + 1));
                 }}
-                className="inline-flex items-center gap-1.5 bg-[#0D0D0F] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#B8924A] hover:text-[#0D0D0F]"
+                className="inline-flex items-center gap-1.5 bg-[#0D0D0F] px-5 py-2.5 text-xs font-semibold text-white transition-colors hover:bg-[#B8924A] hover:text-[#0D0D0F] disabled:cursor-not-allowed disabled:opacity-35"
               >
                 <span>Continue</span>
                 <ChevronRight className="h-4 w-4" />

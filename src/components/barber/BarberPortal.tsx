@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   LayoutDashboard,
   UserCircle,
@@ -68,6 +68,26 @@ export const BarberPortal: React.FC = () => {
   const [portfolioImages, setPortfolioImages] = useState<string[]>(
     currentBarber?.portfolioImages || []
   );
+  const [savingProfile, setSavingProfile] = useState(false);
+
+  // Sync form fields whenever Firestore barber profile loads or updates
+  useEffect(() => {
+    if (!currentBarber) return;
+    setFullName(currentBarber.fullName || '');
+    setPhone(currentBarber.phone || '');
+    setGender(currentBarber.gender || 'Male');
+    setQid(currentBarber.qid || '');
+    setDateOfBirth(currentBarber.dateOfBirth || '');
+    setNationality(currentBarber.nationality || 'Bangladeshi');
+    setRateQar(String(currentBarber.rateQar ?? 45));
+    setBio(currentBarber.bio || '');
+    setYearsExperience(String(currentBarber.yearsExperience ?? 1));
+    setPosition(currentBarber.position || '');
+    setSkills(currentBarber.skills || []);
+    setWorkingDays(currentBarber.workingDays || []);
+    setAvatarUrl(currentBarber.avatarUrl || '');
+    setPortfolioImages(currentBarber.portfolioImages || []);
+  }, [currentBarber?.id, currentBarber?.updatedAt, currentBarber?.qid, currentBarber?.dateOfBirth, currentBarber?.nationality]);
 
   const myAppointments = useMemo(
     () =>
@@ -134,7 +154,7 @@ export const BarberPortal: React.FC = () => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const compressed = await compressImageFile(file, 420, 0.65);
+      const compressed = await compressImageFile(file, 360, 0.6);
       setAvatarUrl(compressed);
     } catch {
       // ignore invalid image
@@ -145,8 +165,10 @@ export const BarberPortal: React.FC = () => {
     const files = Array.from(e.target.files || []).slice(0, 6);
     for (const file of files) {
       try {
-        const compressed = await compressImageFile(file, 380, 0.58);
-        setPortfolioImages((prev) => [...prev.slice(0, 5), compressed]);
+        const compressed = await compressImageFile(file, 320, 0.52);
+        if (compressed.length <= 120000) {
+          setPortfolioImages((prev) => [...prev.slice(0, 5), compressed]);
+        }
       } catch {
         // ignore invalid image
       }
@@ -239,6 +261,7 @@ export const BarberPortal: React.FC = () => {
                     alt={currentBarber.fullName}
                     label={currentBarber.fullName}
                     variant="barber"
+                    compact
                     className="h-full w-full object-cover object-top"
                   />
                 </div>
@@ -333,9 +356,11 @@ export const BarberPortal: React.FC = () => {
       {/* Full Editable Profile */}
       {activeTab === 'profile' && (
         <form
-          onSubmit={(e) => {
+          onSubmit={async (e) => {
             e.preventDefault();
-            saveBarberProfile({
+            if (savingProfile) return;
+            setSavingProfile(true);
+            await saveBarberProfile({
               fullName,
               phone,
               gender,
@@ -351,6 +376,7 @@ export const BarberPortal: React.FC = () => {
               position,
               workingDays,
             });
+            setSavingProfile(false);
           }}
           className="max-w-3xl space-y-6 border border-black/10 bg-white p-6 sm:p-8"
         >
@@ -377,7 +403,11 @@ export const BarberPortal: React.FC = () => {
                 <span>Change Profile Picture</span>
                 <input type="file" accept="image/*" onChange={handleAvatarUpload} className="hidden" />
               </label>
-              <p className="font-mono text-xs text-black/55">{currentBarber.email}</p>
+              <p className="font-mono text-xs text-black/55">
+                {currentBarber.email.endsWith('@phone.stylezonesaloon.com')
+                  ? currentBarber.phone || 'Phone Account'
+                  : currentBarber.email}
+              </p>
             </div>
           </div>
 
@@ -600,9 +630,10 @@ export const BarberPortal: React.FC = () => {
 
           <button
             type="submit"
-            className="bg-[#061C5C] px-6 py-3 text-sm font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+            disabled={savingProfile}
+            className="bg-[#061C5C] px-6 py-3 text-sm font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C] disabled:opacity-60"
           >
-            Save Profile Changes
+            {savingProfile ? 'Saving...' : 'Save Profile Changes'}
           </button>
         </form>
       )}
@@ -640,7 +671,14 @@ export const BarberPortal: React.FC = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/10">
-                {filteredActive.map((appt) => (
+                {filteredActive.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-10 text-center text-sm text-black/55">
+                      No active appointments found.
+                    </td>
+                  </tr>
+                ) : (
+                filteredActive.map((appt) => (
                   <tr key={appt.id}>
                     <td className="px-5 py-4 font-mono text-xs tabular-nums">{appt.id}</td>
                     <td className="px-5 py-4">
@@ -685,7 +723,7 @@ export const BarberPortal: React.FC = () => {
                       </div>
                     </td>
                   </tr>
-                ))}
+                )))}
               </tbody>
             </table>
           </div>
@@ -705,7 +743,14 @@ export const BarberPortal: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-black/10">
-              {historyAppointments.map((appt) => (
+              {historyAppointments.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-5 py-10 text-center text-sm text-black/55">
+                    No past appointments yet.
+                  </td>
+                </tr>
+              ) : (
+              historyAppointments.map((appt) => (
                 <tr key={appt.id}>
                   <td className="px-5 py-4 font-mono text-xs tabular-nums">{appt.id}</td>
                   <td className="px-5 py-4 font-medium">{appt.customerName}</td>
@@ -717,13 +762,14 @@ export const BarberPortal: React.FC = () => {
                     <StatusLabel status={appt.status} />
                   </td>
                 </tr>
-              ))}
+              )))}
             </tbody>
           </table>
         </div>
       )}
 
-      {activeTab === 'settings' && barberSchedule && (
+      {activeTab === 'settings' && (
+        barberSchedule ? (
         <div className="max-w-xl space-y-5 border border-black/10 bg-white p-6 sm:p-8">
           <h2 className="font-display text-xl font-semibold text-[#0D0D0F]">
             Calendar Settings
@@ -735,7 +781,7 @@ export const BarberPortal: React.FC = () => {
             <select
               value={barberSchedule.bufferMinutes}
               onChange={(e) =>
-                saveBarberSchedule({
+                void saveBarberSchedule({
                   ...barberSchedule,
                   bufferMinutes: Number(e.target.value) as 0 | 5 | 10 | 15,
                 })
@@ -754,7 +800,7 @@ export const BarberPortal: React.FC = () => {
               type="checkbox"
               checked={barberSchedule.emailNotifications}
               onChange={(e) =>
-                saveBarberSchedule({
+                void saveBarberSchedule({
                   ...barberSchedule,
                   emailNotifications: e.target.checked,
                 })
@@ -763,6 +809,19 @@ export const BarberPortal: React.FC = () => {
             />
           </label>
         </div>
+        ) : (
+        <div className="max-w-xl border border-black/10 bg-white p-6 sm:p-8">
+          <p className="text-sm text-black/70">
+            Save your working hours under <strong>My Schedule</strong> first to configure calendar settings.
+          </p>
+          <button
+            onClick={() => setActiveTab('schedule')}
+            className="mt-4 bg-[#061C5C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+          >
+            Open My Schedule
+          </button>
+        </div>
+        )
       )}
     </DashboardShell>
   );

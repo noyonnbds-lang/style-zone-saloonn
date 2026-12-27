@@ -84,10 +84,10 @@ export const HomePage: React.FC = () => {
     else setRoute('barber');
   };
 
-  const handleContactSubmit = (e: React.FormEvent) => {
+  const handleContactSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!contactName.trim() || !contactEmail.trim() || !contactMessage.trim()) return;
-    submitContactMessage({
+    await submitContactMessage({
       name: contactName.trim(),
       email: contactEmail.trim(),
       phone: contactPhone.trim(),
@@ -370,6 +370,21 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
+        {filteredBarbers.length === 0 ? (
+          <div className="mt-10 border border-dashed border-black/20 bg-[#F7F7F5] px-6 py-14 text-center">
+            <Scissors className="mx-auto h-7 w-7 text-[#061C5C]/40" />
+            <p className="mt-3 font-display text-xl font-semibold text-[#0D0D0F]">
+              {approvedBarbers.length === 0
+                ? 'Approved barbers will appear here soon'
+                : 'No barbers match your search or filter'}
+            </p>
+            <p className="mx-auto mt-1.5 max-w-md text-xs text-black/60">
+              {approvedBarbers.length === 0
+                ? 'Barbers appear automatically after completing their profile and receiving Admin approval.'
+                : 'Try clearing your search or selecting "All".'}
+            </p>
+          </div>
+        ) : (
         <div className="mt-10 grid gap-8 md:grid-cols-2 lg:grid-cols-3">
           {filteredBarbers.map((barber) => {
             const sched = schedules[barber.id];
@@ -461,6 +476,7 @@ export const HomePage: React.FC = () => {
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Services Section (QAR) */}
@@ -482,6 +498,17 @@ export const HomePage: React.FC = () => {
             </button>
           </div>
 
+          {activeServices.length === 0 ? (
+            <div className="mt-10 border border-dashed border-white/20 bg-[#16161A] px-6 py-14 text-center">
+              <Scissors className="mx-auto h-7 w-7 text-[#F5C518]/60" />
+              <p className="mt-3 font-display text-xl font-semibold text-white">
+                Services menu is being updated
+              </p>
+              <p className="mx-auto mt-1.5 max-w-md text-xs text-white/65">
+                Our salon services and QAR prices will appear here once published by Admin.
+              </p>
+            </div>
+          ) : (
           <div className="mt-10 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
             {activeServices.map((service) => (
               <div
@@ -523,6 +550,7 @@ export const HomePage: React.FC = () => {
               </div>
             ))}
           </div>
+          )}
         </div>
       </section>
 

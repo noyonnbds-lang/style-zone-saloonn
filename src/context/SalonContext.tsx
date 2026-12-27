@@ -37,8 +37,6 @@ import {
 import {
   auth,
   db,
-  handleFirestoreError,
-  OperationType,
   registerWithIdentifierPassword,
   signInWithGoogleAccount,
   signInWithIdentifierPassword,
@@ -1582,7 +1580,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('Profile saved live to cloud.');
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, path);
+      const msg =
+        err instanceof Error ? err.message : 'Could not save customer profile.';
+      console.error('updateCustomerProfile error:', path, err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -1607,7 +1609,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const batch = writeBatch(db);
       const avatar = isValidAvatarStr(updates.avatarUrl);
       const safePortfolio = updates.portfolioImages
-        .filter((img) => typeof img === 'string' && img.length <= 200000)
+        .filter((img) => typeof img === 'string' && img.length <= 120000)
         .slice(0, 6);
       const safeSkills = (updates.skills.length > 0 ? updates.skills : ['Haircut']).slice(0, 15);
       const safeDays = updates.workingDays.slice(0, 7);
@@ -1752,7 +1754,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `barbers_public/${uid}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not save barber profile.';
+      console.error('saveBarberProfile error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -1775,7 +1781,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('Availability schedule saved live.');
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `schedules/${schedule.barberId}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not save schedule.';
+      console.error('saveBarberSchedule error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -1925,7 +1935,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
           error: 'This time slot was just booked by another customer. Choose another time.',
         };
       }
-      handleFirestoreError(err, OperationType.CREATE, `appointments/${appointmentId}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not confirm booking. Please try again.';
+      console.error('bookAppointment error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -2098,13 +2112,16 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast(`Service "${serviceData.name}" added (${serviceData.price} QAR).`);
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `services/${id}`);
+      const msg = err instanceof Error ? err.message : 'Could not add service.';
+      console.error('addService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
   const updateService: SalonContextValue['updateService'] = async (id, updates) => {
     if (!cloudAdminConnected) {
-      return { ok: false, error: 'Admin Google Sign-In required.' };
+      return { ok: false, error: 'Authorized Admin sign-in required.' };
     }
     try {
       await updateDoc(
@@ -2125,26 +2142,32 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('Service updated live.');
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `services/${id}`);
+      const msg = err instanceof Error ? err.message : 'Could not update service.';
+      console.error('updateService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
   const deleteService: SalonContextValue['deleteService'] = async (id) => {
     if (!cloudAdminConnected) {
-      return { ok: false, error: 'Admin Google Sign-In required.' };
+      return { ok: false, error: 'Authorized Admin sign-in required.' };
     }
     try {
       await deleteDoc(doc(db, 'services', id));
       showToast('Service removed.');
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `services/${id}`);
+      const msg = err instanceof Error ? err.message : 'Could not delete service.';
+      console.error('deleteService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
   const seedStarterServices = async (): Promise<ActionResult> => {
     if (!cloudAdminConnected) {
-      return { ok: false, error: 'Admin Google Sign-In required.' };
+      return { ok: false, error: 'Authorized Admin sign-in required.' };
     }
     try {
       const batch = writeBatch(db);
@@ -2169,7 +2192,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast('Starter salon services (QAR) saved to cloud database.');
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, 'services');
+      const msg = err instanceof Error ? err.message : 'Could not load starter services.';
+      console.error('seedStarterServices error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -2207,7 +2233,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       showToast('Message sent live to STYLE ZONE SALOON Admin.');
     } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `contact_messages/${id}`);
+      const msg = err instanceof Error ? err.message : 'Could not send message.';
+      console.error('submitContactMessage error:', err);
+      showToast(msg, 'error');
     }
   };
 
