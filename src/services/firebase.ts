@@ -3,6 +3,7 @@ import {
   createUserWithEmailAndPassword,
   getAuth,
   GoogleAuthProvider,
+  sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
   updateProfile,
@@ -82,7 +83,7 @@ export async function testConnection(): Promise<void> {
   }
 }
 
-export function formatFirebaseAuthError(err: unknown): string {
+export function formatFirebaseAuthError(err: unknown, isAdminMode = false): string {
   const code = (err as { code?: string })?.code || '';
   const msg = err instanceof Error ? err.message : String(err);
   if (code === 'auth/unauthorized-domain' || msg.includes('auth/unauthorized-domain')) {
@@ -97,6 +98,9 @@ export function formatFirebaseAuthError(err: unknown): string {
     code === 'auth/wrong-password' ||
     code === 'auth/user-not-found'
   ) {
+    if (isAdminMode) {
+      return 'Admin password does not match Firebase Authentication (or no password is set for this email yet). Use "Sign in with Google" above, or click "Set / Reset Password via Email" below.';
+    }
     return 'Invalid phone number/Gmail or password. If you are new, switch to Create Account.';
   }
   if (code === 'auth/email-already-in-use') {
@@ -148,14 +152,27 @@ export function identifierToAuthEmail(identifierRaw: string): {
 
 export async function signInWithIdentifierPassword(
   identifierRaw: string,
-  password: string
+  password: string,
+  isAdminMode = false
 ): Promise<User> {
   const { authEmail } = identifierToAuthEmail(identifierRaw);
   try {
     const cred = await signInWithEmailAndPassword(auth, authEmail, password);
     return cred.user;
   } catch (err) {
-    throw new Error(formatFirebaseAuthError(err));
+    throw new Error(formatFirebaseAuthError(err, isAdminMode));
+  }
+}
+
+export async function sendAdminPasswordReset(emailRaw: string): Promise<void> {
+  const email = emailRaw.trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new Error('Enter a valid admin email address first.');
+  }
+  try {
+    await sendPasswordResetEmail(auth, email);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err, true));
   }
 }
 

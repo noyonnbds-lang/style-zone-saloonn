@@ -331,118 +331,157 @@ export const CustomerPortal: React.FC = () => {
             </div>
           </div>
 
-          <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {filteredBarbers.map((barber) => {
-              const sched = schedules[barber.id];
-              return (
-                <div
-                  key={barber.id}
-                  className="flex flex-col border border-black/10 bg-white"
+          {filteredBarbers.length === 0 ? (
+            <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-6 py-12 text-center">
+              <Scissors className="mx-auto h-7 w-7 text-black/30" />
+              <p className="mt-3 font-display text-lg font-semibold text-[#0D0D0F]">
+                {approvedBarbers.length === 0
+                  ? 'No approved barbers available yet'
+                  : 'No barbers match your search or filter'}
+              </p>
+              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-black/60">
+                {approvedBarbers.length === 0
+                  ? 'New barber profiles stay hidden until the Admin approves them under Admin Console → Manage Barbers. Once approved, they appear here automatically.'
+                  : 'Try clearing your search or switching the gender filter to All.'}
+              </p>
+              {approvedBarbers.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSearchQuery('');
+                    setGenderFilter('All');
+                  }}
+                  className="mt-4 border border-black/20 bg-white px-4 py-2 text-xs font-semibold text-[#0D0D0F] hover:border-[#061C5C]"
                 >
-                  <div className="aspect-[4/3] w-full overflow-hidden bg-[#0D0D0F]">
+                  Clear Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+              {filteredBarbers.map((barber) => {
+                const sched = schedules[barber.id];
+                return (
+                  <div
+                    key={barber.id}
+                    className="flex flex-col border border-black/10 bg-white"
+                  >
+                    <div className="aspect-[4/3] w-full overflow-hidden bg-[#0D0D0F]">
+                      <MediaFallback
+                        src={barber.avatarUrl}
+                        alt={barber.fullName}
+                        label={barber.fullName}
+                        variant="barber"
+                        className="h-full w-full object-cover object-top"
+                      />
+                    </div>
+                    <div className="flex flex-1 flex-col p-5">
+                      <div className="flex items-baseline justify-between gap-2">
+                        <h3 className="font-display text-xl font-semibold text-[#0D0D0F]">
+                          {barber.fullName}
+                        </h3>
+                        <span className="font-mono text-sm font-semibold text-[#061C5C] tabular-nums">
+                          {barber.rateQar} QAR
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-black/70">
+                        Gender: <strong>{barber.gender}</strong> · Phone:{' '}
+                        <span className="font-mono tabular-nums">{barber.phone}</span>
+                      </p>
+
+                      {barber.portfolioImages?.length > 0 && (
+                        <div className="mt-3 flex gap-2">
+                          {barber.portfolioImages.slice(0, 3).map((img, i) => (
+                            <div key={i} className="h-12 w-12 overflow-hidden border border-black/10">
+                              <img
+                                src={img}
+                                alt={`Work sample ${i + 1}`}
+                                referrerPolicy="no-referrer"
+                                className="h-full w-full object-cover"
+                              />
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      <div className="mt-4 flex-1 border-t border-black/10 pt-3 text-xs text-black/60">
+                        <p>
+                          Available:{' '}
+                          <span className="font-medium text-[#0D0D0F]">
+                            {formatAvailableDaysSummary(sched)}
+                          </span>
+                        </p>
+                        <p className="mt-1 font-mono tabular-nums">
+                          Hours: <span className="text-[#0D0D0F]">{formatHoursSummary(sched)}</span>
+                        </p>
+                      </div>
+                      <button
+                        onClick={() => handleBookNow(barber.id)}
+                        className="mt-4 w-full bg-[#061C5C] py-2.5 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+                      >
+                        Book Now
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Services */}
+      {activeTab === 'services' &&
+        (services.filter((s) => s.isActive).length === 0 ? (
+          <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-6 py-12 text-center">
+            <Scissors className="mx-auto h-7 w-7 text-black/30" />
+            <p className="mt-3 font-display text-lg font-semibold text-[#0D0D0F]">
+              No services published yet
+            </p>
+            <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-black/60">
+              Ask the salon Admin to add services or load starter services priced in QAR under Admin Console → Services (QAR).
+            </p>
+          </div>
+        ) : (
+          <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
+            {services
+              .filter((s) => s.isActive)
+              .map((service) => (
+                <div key={service.id} className="flex flex-col border border-black/10 bg-white">
+                  <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
                     <MediaFallback
-                      src={barber.avatarUrl}
-                      alt={barber.fullName}
-                      label={barber.fullName}
-                      variant="barber"
-                      className="h-full w-full object-cover object-top"
+                      src={service.imageUrl}
+                      alt={service.name}
+                      label={service.name}
+                      variant="service"
+                      className="h-full w-full object-cover"
                     />
                   </div>
                   <div className="flex flex-1 flex-col p-5">
                     <div className="flex items-baseline justify-between gap-2">
                       <h3 className="font-display text-xl font-semibold text-[#0D0D0F]">
-                        {barber.fullName}
+                        {service.name}
                       </h3>
-                      <span className="font-mono text-sm font-semibold text-[#061C5C] tabular-nums">
-                        {barber.rateQar} QAR
+                      <span className="font-mono text-base font-semibold text-[#061C5C] tabular-nums">
+                        {service.price} QAR
                       </span>
                     </div>
-                    <p className="mt-1 text-xs text-black/70">
-                      Gender: <strong>{barber.gender}</strong> · Phone:{' '}
-                      <span className="font-mono tabular-nums">{barber.phone}</span>
+                    <p className="mt-1 text-xs text-black/55">
+                      {service.category} ·{' '}
+                      <span className="font-mono tabular-nums">{service.durationMinutes} min</span>
                     </p>
-
-                    {barber.portfolioImages?.length > 0 && (
-                      <div className="mt-3 flex gap-2">
-                        {barber.portfolioImages.slice(0, 3).map((img, i) => (
-                          <div key={i} className="h-12 w-12 overflow-hidden border border-black/10">
-                            <img
-                              src={img}
-                              alt={`Work sample ${i + 1}`}
-                              referrerPolicy="no-referrer"
-                              className="h-full w-full object-cover"
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    <div className="mt-4 flex-1 border-t border-black/10 pt-3 text-xs text-black/60">
-                      <p>
-                        Available:{' '}
-                        <span className="font-medium text-[#0D0D0F]">
-                          {formatAvailableDaysSummary(sched)}
-                        </span>
-                      </p>
-                      <p className="mt-1 font-mono tabular-nums">
-                        Hours: <span className="text-[#0D0D0F]">{formatHoursSummary(sched)}</span>
-                      </p>
-                    </div>
+                    <p className="mt-3 flex-1 text-sm text-black/75">{service.description}</p>
                     <button
-                      onClick={() => handleBookNow(barber.id)}
+                      onClick={() => handleBookNow(undefined, service.id)}
                       className="mt-4 w-full bg-[#061C5C] py-2.5 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
                     >
-                      Book Now
+                      Book {service.name}
                     </button>
                   </div>
                 </div>
-              );
-            })}
+              ))}
           </div>
-        </div>
-      )}
-
-      {/* Services */}
-      {activeTab === 'services' && (
-        <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-          {services
-            .filter((s) => s.isActive)
-            .map((service) => (
-              <div key={service.id} className="flex flex-col border border-black/10 bg-white">
-                <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
-                  <MediaFallback
-                    src={service.imageUrl}
-                    alt={service.name}
-                    label={service.name}
-                    variant="service"
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div className="flex flex-1 flex-col p-5">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <h3 className="font-display text-xl font-semibold text-[#0D0D0F]">
-                      {service.name}
-                    </h3>
-                    <span className="font-mono text-base font-semibold text-[#061C5C] tabular-nums">
-                      {service.price} QAR
-                    </span>
-                  </div>
-                  <p className="mt-1 text-xs text-black/55">
-                    {service.category} ·{' '}
-                    <span className="font-mono tabular-nums">{service.durationMinutes} min</span>
-                  </p>
-                  <p className="mt-3 flex-1 text-sm text-black/75">{service.description}</p>
-                  <button
-                    onClick={() => handleBookNow(undefined, service.id)}
-                    className="mt-4 w-full bg-[#061C5C] py-2.5 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
-                  >
-                    Book {service.name}
-                  </button>
-                </div>
-              </div>
-            ))}
-        </div>
-      )}
+        ))}
 
       {activeTab === 'book' && (
         <BookingWizard

@@ -429,6 +429,9 @@ export const AdminPortal: React.FC = () => {
                   View all
                 </button>
               </div>
+              <p className="mt-2 text-xs text-black/55">
+                Click <strong>Approve</strong> below to make a barber visible live in the Customer Portal &amp; Homepage.
+              </p>
               {cloudLoading ? (
                 <p className="py-8 text-center text-sm text-black/55">Loading pending requests...</p>
               ) : pendingBarbers.length === 0 ? (

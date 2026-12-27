@@ -38,6 +38,7 @@ import {
   auth,
   db,
   registerWithIdentifierPassword,
+  sendAdminPasswordReset,
   signInWithGoogleAccount,
   signInWithIdentifierPassword,
   testConnection,
@@ -254,6 +255,7 @@ interface SalonContextValue {
     phone?: string;
   }) => Promise<ActionResult>;
   loginAdminPassword: (email: string, password: string) => Promise<ActionResult>;
+  requestAdminPasswordReset: (email: string) => Promise<ActionResult>;
   loginAdminWithGoogle: () => Promise<ActionResult>;
   logout: () => void;
 
@@ -1496,7 +1498,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       return { ok: false, error: 'Enter a valid admin email address.' };
     }
     try {
-      const user = await signInWithIdentifierPassword(email, password);
+      const user = await signInWithIdentifierPassword(email, password, true);
       const adminOk = await checkIsAdminUser(user);
       if (!adminOk) {
         await signOutGoogle().catch(() => {});
@@ -1520,6 +1522,29 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Admin sign-in failed.',
+      };
+    }
+  };
+
+  const requestAdminPasswordReset = async (emailRaw: string): Promise<ActionResult> => {
+    const email = emailRaw.trim().toLowerCase();
+    if (email !== ADMIN_EMAIL) {
+      return {
+        ok: false,
+        error: `Password reset is restricted to the authorized owner email (${ADMIN_EMAIL}).`,
+      };
+    }
+    try {
+      await sendAdminPasswordReset(email);
+      showToast(`Password reset link sent to ${email}.`);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? err.message
+            : 'Could not send password reset email.',
       };
     }
   };
@@ -2090,7 +2115,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   // --- Admin Services CRUD ---
   const addService: SalonContextValue['addService'] = async (serviceData) => {
     if (!cloudAdminConnected) {
-      return { ok: false, error: 'Admin Google Sign-In required.' };
+      return { ok: false, error: 'Authorized Admin sign-in required.' };
     }
     const id = generateId('svc');
     try {
@@ -2288,6 +2313,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     registerBarberWithCredentials,
     loginBarberWithGoogle,
     loginAdminPassword,
+    requestAdminPasswordReset,
     loginAdminWithGoogle,
     logout,
     updateCustomerProfile,

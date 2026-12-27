@@ -228,7 +228,7 @@ export const BarberPortal: React.FC = () => {
           <span className="font-semibold">
             Approval Status: {currentBarber.approvalStatus === 'pending' ? 'Pending Admin Approval' : 'Rejected'}
           </span>{' '}
-          — Your profile is private until the Admin reviews and approves your account.
+          — Your profile is saved privately. It will automatically appear in the Customer Portal &amp; Homepage once the Admin opens <strong>Manage Barbers</strong> and clicks <strong>Approve</strong>.
         </div>
       )}
 

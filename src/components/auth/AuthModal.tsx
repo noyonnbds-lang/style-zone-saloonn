@@ -17,6 +17,7 @@ export const AuthModal: React.FC = () => {
     registerBarberWithCredentials,
     loginBarberWithGoogle,
     loginAdminPassword,
+    requestAdminPasswordReset,
     loginAdminWithGoogle,
   } = useSalon();
 
@@ -27,10 +28,12 @@ export const AuthModal: React.FC = () => {
   const [phone, setPhone] = useState('');
   const [gender, setGender] = useState<Gender>('Male');
   const [error, setError] = useState('');
+  const [info, setInfo] = useState('');
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     setError('');
+    setInfo('');
     setBusy(false);
     setIdentifier('');
     setPassword('');
@@ -111,14 +114,29 @@ export const AuthModal: React.FC = () => {
   const handleAdminPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setInfo('');
     setBusy(true);
     const res = await loginAdminPassword(email, password);
     setBusy(false);
     if (!res.ok) setError(res.error || 'Access denied. Invalid admin credentials.');
   };
 
+  const handleAdminReset = async () => {
+    setError('');
+    setInfo('');
+    setBusy(true);
+    const res = await requestAdminPasswordReset(email);
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.error || 'Could not send reset email.');
+    } else {
+      setInfo(`Password setup/reset email sent to ${email.trim().toLowerCase()}. Check your inbox (and Spam), set your password, then sign in.`);
+    }
+  };
+
   const handleAdminGoogle = async () => {
     setError('');
+    setInfo('');
     setBusy(true);
     const res = await loginAdminWithGoogle();
     setBusy(false);
@@ -190,6 +208,12 @@ export const AuthModal: React.FC = () => {
           {error && (
             <div className="mb-4 border border-[#991B1B]/30 bg-[#FEF2F2] px-3.5 py-2.5 text-xs leading-relaxed text-[#991B1B]">
               {error}
+            </div>
+          )}
+
+          {info && (
+            <div className="mb-4 border border-[#166534]/30 bg-[#F0FDF4] px-3.5 py-2.5 text-xs leading-relaxed text-[#166534]">
+              {info}
             </div>
           )}
 
@@ -485,6 +509,14 @@ export const AuthModal: React.FC = () => {
                   >
                     <span>{busy ? 'Verifying admin access...' : 'Sign In to Admin Console'}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleAdminReset()}
+                    className="w-full py-1.5 text-center text-[11px] font-semibold text-[#061C5C] underline-offset-2 hover:underline disabled:opacity-50"
+                  >
+                    Set / Reset Admin Password via Email
                   </button>
                   <p className="text-center text-[11px] text-black/50">
                     Protected by Firebase Auth &amp; Firestore security rules. Only verified owner or <span className="font-mono">/admins</span> accounts are allowed.
