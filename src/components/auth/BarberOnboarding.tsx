@@ -3,6 +3,7 @@ import { Upload, Check, Lock, Trash2 } from 'lucide-react';
 import { AVAILABLE_SKILLS, NATIONALITIES } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
 import { DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
+import { compressImageFile } from '../../utils/image';
 import { MediaFallback } from '../shared/MediaFallback';
 
 export const BarberOnboarding: React.FC = () => {
@@ -48,35 +49,30 @@ export const BarberOnboarding: React.FC = () => {
     );
   };
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (file.size > 1_500_000) {
-      setError('Profile photo must be smaller than 1.5 MB.');
-      return;
+    try {
+      const compressed = await compressImageFile(file, 420, 0.65);
+      setAvatarUrl(compressed);
+    } catch {
+      setError('Could not process profile photo. Try a smaller JPG/PNG.');
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setAvatarUrl(reader.result);
-    };
-    reader.readAsDataURL(file);
   };
 
-  const handlePortfolioUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []);
-    files.forEach((file) => {
-      if (file.size > 1_500_000) return;
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setPortfolioImages((prev) => [...prev.slice(0, 5), reader.result as string]);
-        }
-      };
-      reader.readAsDataURL(file);
-    });
+  const handlePortfolioUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []).slice(0, 6);
+    for (const file of files) {
+      try {
+        const compressed = await compressImageFile(file, 380, 0.58);
+        setPortfolioImages((prev) => [...prev.slice(0, 5), compressed]);
+      } catch {
+        // Skip unreadable image
+      }
+    }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     if (!fullName.trim() || !phone.trim() || !qid.trim()) {
@@ -92,7 +88,7 @@ export const BarberOnboarding: React.FC = () => {
       return;
     }
 
-    const res = saveBarberProfile({
+    const res = await saveBarberProfile({
       fullName,
       phone,
       gender,

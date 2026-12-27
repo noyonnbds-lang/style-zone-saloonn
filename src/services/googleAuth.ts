@@ -1,17 +1,13 @@
-import { initializeApp, getApps } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import firebaseConfig from '../../firebase-applet-config.json';
+import { auth } from './firebase';
 
+export { auth };
 export const SHEETS_SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
-
-const app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
-export const auth = getAuth(app);
 
 const provider = new GoogleAuthProvider();
 SHEETS_SCOPES.forEach((scope) => provider.addScope(scope));

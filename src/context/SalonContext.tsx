@@ -1,16 +1,22 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
-import { User } from 'firebase/auth';
+import { onAuthStateChanged, User } from 'firebase/auth';
 import {
-  ADMIN_EMAIL,
-  INITIAL_APPOINTMENTS,
-  INITIAL_BARBERS,
-  INITIAL_CUSTOMERS,
-  INITIAL_MESSAGES,
-  INITIAL_NOTIFICATIONS,
-  INITIAL_SCHEDULES,
-  INITIAL_SERVICES,
-  INITIAL_USERS,
-} from '../data/seedData';
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { ADMIN_EMAIL, INITIAL_SERVICES } from '../data/seedData';
 import {
   AppNotification,
   AppRoute,
@@ -19,6 +25,7 @@ import {
   AuthModalState,
   BarberProfile,
   BarberSchedule,
+  BookingSlot,
   ContactMessage,
   CustomerProfile,
   DayKey,
@@ -28,6 +35,15 @@ import {
   UserRole,
 } from '../types/salon';
 import {
+  auth,
+  db,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogleAccount,
+  testConnection,
+} from '../services/firebase';
+import {
+  getCachedAccessToken,
   initGoogleAuth,
   signInWithGoogleSheets,
   signOutGoogle,
@@ -43,71 +59,11 @@ import {
   formatTime12Hour,
   generateBookingId,
   generateId,
-  isSlotBooked,
   minutesToTime,
   timeToMinutes,
 } from '../utils/schedule';
 
-const STORAGE_KEY = 'style_zone_saloon_state_v2';
-
-interface PersistedState {
-  users: UserAccount[];
-  barbers: BarberProfile[];
-  customers: CustomerProfile[];
-  schedules: Record<string, BarberSchedule>;
-  services: SalonService[];
-  appointments: Appointment[];
-  notifications: AppNotification[];
-  contactMessages: ContactMessage[];
-  currentUserId: string | null;
-  spreadsheetId: string | null;
-  spreadsheetTitle: string | null;
-  spreadsheetUrl: string | null;
-  lastSyncedAt: string | null;
-}
-
-function getDefaultState(): PersistedState {
-  return {
-    users: INITIAL_USERS,
-    barbers: INITIAL_BARBERS,
-    customers: INITIAL_CUSTOMERS,
-    schedules: INITIAL_SCHEDULES,
-    services: INITIAL_SERVICES,
-    appointments: INITIAL_APPOINTMENTS,
-    notifications: INITIAL_NOTIFICATIONS,
-    contactMessages: INITIAL_MESSAGES,
-    currentUserId: null,
-    spreadsheetId: null,
-    spreadsheetTitle: null,
-    spreadsheetUrl: null,
-    lastSyncedAt: null,
-  };
-}
-
-function loadInitialState(): PersistedState {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return getDefaultState();
-    const parsed = JSON.parse(raw) as Partial<PersistedState>;
-    if (!parsed.users || !parsed.barbers || !parsed.services) {
-      return getDefaultState();
-    }
-    const merged: PersistedState = {
-      ...getDefaultState(),
-      ...parsed,
-    };
-    return {
-      ...merged,
-      users: merged.users.map((u) =>
-        u.id === 'admin-owner' || u.role === 'admin'
-          ? { ...u, email: ADMIN_EMAIL, passwordHash: '224452' }
-          : u
-      ),
-    };
-  } catch {
-    return getDefaultState();
-  }
-}
+const PORTAL_INTENT_KEY = 'style_zone_portal_intent_v1';
 
 interface ActionResult {
   ok: boolean;
@@ -115,8 +71,113 @@ interface ActionResult {
   appointment?: Appointment;
 }
 
-function normalizePhone(raw: string): string {
-  return raw.replace(/[\s\-()]/g, '');
+function toIso(val: unknown): string {
+  if (!val) return new Date().toISOString();
+  if (typeof val === 'string') return val;
+  if (val instanceof Timestamp) return val.toDate().toISOString();
+  if (typeof (val as { toDate?: () => Date }).toDate === 'function') {
+    return (val as { toDate: () => Date }).toDate().toISOString();
+  }
+  return new Date().toISOString();
+}
+
+function stripUndefined<T extends Record<string, unknown>>(obj: T): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  Object.entries(obj).forEach(([k, v]) => {
+    if (v !== undefined) out[k] = v;
+  });
+  return out;
+}
+
+function isValidAvatarStr(url?: string): string | undefined {
+  if (!url || !url.trim()) return undefined;
+  return url.length <= 200000 ? url : undefined;
+}
+
+function makeSlotId(barberId: string, date: string, timeSlot: string): string {
+  return `${barberId}_${date}_${timeSlot.replace(':', '-')}`;
+}
+
+function getSavedIntent(): UserRole | null {
+  try {
+    const v = sessionStorage.getItem(PORTAL_INTENT_KEY);
+    if (v === 'admin' || v === 'barber' || v === 'customer') return v;
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function saveIntent(role: UserRole | null): void {
+  try {
+    if (role) sessionStorage.setItem(PORTAL_INTENT_KEY, role);
+    else sessionStorage.removeItem(PORTAL_INTENT_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+function mapPublicBarberDoc(id: string, d: Record<string, unknown>): BarberProfile {
+  return {
+    id: String(d.id || id),
+    userId: String(d.userId || id),
+    fullName: String(d.fullName || 'Barber'),
+    email: '', // strictly never stored in barbers_public
+    phone: String(d.phone || ''),
+    gender: (d.gender as Gender) || 'Male',
+    qid: '', // strictly never stored in barbers_public
+    dateOfBirth: '', // strictly never stored in barbers_public
+    nationality: '', // strictly never stored in barbers_public
+    rateQar: Number(d.rateQar ?? 0),
+    avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : undefined,
+    portfolioImages: Array.isArray(d.portfolioImages)
+      ? d.portfolioImages.filter((x): x is string => typeof x === 'string').slice(0, 6)
+      : [],
+    bio: String(d.bio || ''),
+    yearsExperience: Number(d.yearsExperience ?? 0),
+    skills: Array.isArray(d.skills)
+      ? d.skills.filter((x): x is string => typeof x === 'string').slice(0, 15)
+      : ['Haircut'],
+    position: String(d.position || 'Barber'),
+    workingDays: Array.isArray(d.workingDays)
+      ? (d.workingDays.filter((x): x is string => typeof x === 'string').slice(0, 7) as DayKey[])
+      : ['monday', 'tuesday', 'thursday', 'friday', 'saturday'],
+    approvalStatus: (d.approvalStatus as BarberProfile['approvalStatus']) || 'pending',
+    profileCompleted: Boolean(d.profileCompleted),
+    isActive: d.isActive !== false,
+    rating: Number(d.rating ?? 5.0),
+    reviewCount: Number(d.reviewCount ?? 0),
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt),
+  };
+}
+
+interface BarberPrivateData {
+  email: string;
+  qid: string;
+  dateOfBirth: string;
+  nationality: string;
+  phone?: string;
+  gender?: Gender;
+  fullName?: string;
+  rateQar?: number;
+  approvalStatus?: BarberProfile['approvalStatus'];
+  profileCompleted?: boolean;
+}
+
+function mapPrivateBarberDoc(d: Record<string, unknown>): BarberPrivateData {
+  return {
+    email: String(d.email || ''),
+    qid: String(d.qid || ''),
+    dateOfBirth: String(d.dateOfBirth || ''),
+    nationality: String(d.nationality || ''),
+    phone: typeof d.phone === 'string' ? d.phone : undefined,
+    gender: (d.gender as Gender) || undefined,
+    fullName: typeof d.fullName === 'string' ? d.fullName : undefined,
+    rateQar: typeof d.rateQar === 'number' ? d.rateQar : undefined,
+    approvalStatus: (d.approvalStatus as BarberProfile['approvalStatus']) || undefined,
+    profileCompleted: typeof d.profileCompleted === 'boolean' ? d.profileCompleted : undefined,
+  };
 }
 
 interface SalonContextValue {
@@ -131,12 +192,16 @@ interface SalonContextValue {
   setPreselectedServiceId: (id: string | null) => void;
   jumpToBooking: (barberId?: string, serviceId?: string) => void;
 
+  authReady: boolean;
+  cloudAdminConnected: boolean;
+
   users: UserAccount[];
   barbers: BarberProfile[];
   customers: CustomerProfile[];
   schedules: Record<string, BarberSchedule>;
   services: SalonService[];
   appointments: Appointment[];
+  bookedSlots: BookingSlot[];
   notifications: AppNotification[];
   contactMessages: ContactMessage[];
   currentUser: UserAccount | null;
@@ -156,15 +221,15 @@ interface SalonContextValue {
   syncNowToGoogleSheets: () => Promise<ActionResult>;
 
   // Auth actions
-  loginCustomer: (identifier: string, password?: string) => ActionResult;
-  registerCustomer: (
-    fullName: string,
-    email: string,
-    phone: string,
-    gender: Gender,
-    password: string
-  ) => ActionResult;
-  loginBarber: (identifier: string, fullName?: string) => ActionResult;
+  loginCustomerWithGoogle: (prefill?: {
+    fullName?: string;
+    phone?: string;
+    gender?: Gender;
+  }) => Promise<ActionResult>;
+  loginBarberWithGoogle: (prefill?: {
+    fullName?: string;
+    phone?: string;
+  }) => Promise<ActionResult>;
   loginAdminPassword: (email: string, password: string) => ActionResult;
   loginAdminWithGoogle: () => Promise<ActionResult>;
   logout: () => void;
@@ -175,7 +240,7 @@ interface SalonContextValue {
     phone: string;
     gender?: Gender;
     avatarUrl?: string;
-  }) => ActionResult;
+  }) => Promise<ActionResult>;
   saveBarberProfile: (updates: {
     fullName: string;
     phone: string;
@@ -192,10 +257,10 @@ interface SalonContextValue {
     position: string;
     workingDays: DayKey[];
     completeOnboarding?: boolean;
-  }) => ActionResult;
+  }) => Promise<ActionResult>;
 
   // Schedule actions
-  saveBarberSchedule: (schedule: BarberSchedule) => ActionResult;
+  saveBarberSchedule: (schedule: BarberSchedule) => Promise<ActionResult>;
 
   // Appointment actions
   bookAppointment: (input: {
@@ -206,30 +271,32 @@ interface SalonContextValue {
     customerName: string;
     customerPhone: string;
     notes?: string;
-  }) => ActionResult;
+  }) => Promise<ActionResult>;
   updateAppointmentStatus: (
     appointmentId: string,
     status: AppointmentStatus
-  ) => ActionResult;
+  ) => Promise<ActionResult>;
 
   // Admin actions
   setBarberApproval: (
     barberId: string,
     status: 'approved' | 'rejected'
-  ) => ActionResult;
-  toggleBarberActive: (barberId: string) => ActionResult;
-  addService: (service: Omit<SalonService, 'id' | 'createdAt' | 'updatedAt'>) => ActionResult;
+  ) => Promise<ActionResult>;
+  toggleBarberActive: (barberId: string) => Promise<ActionResult>;
+  addService: (
+    service: Omit<SalonService, 'id' | 'createdAt' | 'updatedAt'>
+  ) => Promise<ActionResult>;
   updateService: (
     id: string,
     updates: Partial<Omit<SalonService, 'id' | 'createdAt' | 'updatedAt'>>
-  ) => ActionResult;
-  deleteService: (id: string) => ActionResult;
+  ) => Promise<ActionResult>;
+  deleteService: (id: string) => Promise<ActionResult>;
+  seedStarterServices: () => Promise<ActionResult>;
 
   // Notifications & Contact
   markNotificationRead: (id: string) => void;
   markAllNotificationsRead: () => void;
-  submitContactMessage: (input: Omit<ContactMessage, 'id' | 'createdAt'>) => void;
-  resetDemoData: () => void;
+  submitContactMessage: (input: Omit<ContactMessage, 'id' | 'createdAt'>) => Promise<void>;
 
   // Toast feedback
   toast: { message: string; tone: 'success' | 'error' } | null;
@@ -242,18 +309,7 @@ const SalonContext = createContext<SalonContextValue | null>(null);
 export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   children,
 }) => {
-  const [state, setState] = useState<PersistedState>(() => loadInitialState());
-  const [route, setRoute] = useState<AppRoute>(() => {
-    const initial = loadInitialState();
-    if (!initial.currentUserId) return 'home';
-    const u = initial.users.find((x) => x.id === initial.currentUserId);
-    if (!u) return 'home';
-    if (u.role === 'admin') return 'admin';
-    if (u.role === 'customer') return 'customer';
-    const b = initial.barbers.find((x) => x.userId === u.id);
-    if (b && !b.profileCompleted) return 'barber-onboarding';
-    return 'barber';
-  });
+  const [route, setRoute] = useState<AppRoute>('home');
   const [authModal, setAuthModal] = useState<AuthModalState>({
     open: false,
     portal: 'customer',
@@ -265,60 +321,718 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     null
   );
 
-  // Strict in-memory Google Auth & Sheets token state
-  const [googleUser, setGoogleUser] = useState<User | null>(null);
+  // Firebase Auth & Sheets state (token kept STRICTLY in memory)
+  const [authReady, setAuthReady] = useState(false);
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [activeRole, setActiveRole] = useState<UserRole | null>(() => getSavedIntent());
+  const [localAdminMode, setLocalAdminMode] = useState(false);
   const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(null);
 
+  // Live Firestore collections
+  const [publicBarbers, setPublicBarbers] = useState<BarberProfile[]>([]);
+  const [adminPublicBarbers, setAdminPublicBarbers] = useState<BarberProfile[]>([]);
+  const [privateBarberMap, setPrivateBarberMap] = useState<Record<string, BarberPrivateData>>({});
+  const [ownPublicBarber, setOwnPublicBarber] = useState<BarberProfile | null>(null);
+  const [ownPrivateBarber, setOwnPrivateBarber] = useState<BarberPrivateData | null>(null);
+  const [ownCustomer, setOwnCustomer] = useState<CustomerProfile | null>(null);
+  const [customers, setCustomers] = useState<CustomerProfile[]>([]);
+  const [schedules, setSchedules] = useState<Record<string, BarberSchedule>>({});
+  const [services, setServices] = useState<SalonService[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [bookedSlots, setBookedSlots] = useState<BookingSlot[]>([]);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [contactMessages, setContactMessages] = useState<ContactMessage[]>([]);
+
+  // Google Sheets link metadata (from settings/salon for Admin)
+  const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
+  const [spreadsheetTitle, setSpreadsheetTitle] = useState<string | null>(null);
+  const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  const isVerifiedAdminUser = Boolean(
+    firebaseUser &&
+      firebaseUser.email?.toLowerCase() === ADMIN_EMAIL &&
+      firebaseUser.emailVerified
+  );
+  const cloudAdminConnected = isVerifiedAdminUser && activeRole === 'admin';
+
+  // Boot Firestore connection check
   useEffect(() => {
-    const unsub = initGoogleAuth((user, token) => {
-      setGoogleUser(user);
-      setSheetsAccessToken(token);
-    });
-    return unsub;
+    void testConnection();
   }, []);
 
+  // Auth listener & in-memory Google Sheets token sync
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    } catch {
-      // Ignore storage quota errors
-    }
-  }, [state]);
+    const unsubSheets = initGoogleAuth((_user, token) => {
+      setSheetsAccessToken(token);
+    });
+    const unsubAuth = onAuthStateChanged(auth, async (user) => {
+      setFirebaseUser(user);
+      setSheetsAccessToken(getCachedAccessToken());
+      if (!user) {
+        setActiveRole(null);
+        saveIntent(null);
+        setOwnPublicBarber(null);
+        setOwnPrivateBarber(null);
+        setOwnCustomer(null);
+        setAdminPublicBarbers([]);
+        setPrivateBarberMap({});
+        setCustomers([]);
+        setAppointments([]);
+        setNotifications([]);
+        setContactMessages([]);
+        setAuthReady(true);
+        return;
+      }
 
+      // Restore role cleanly if user refreshed the page
+      const intent = getSavedIntent();
+      if (intent) {
+        setActiveRole(intent);
+      } else if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+        setActiveRole('admin');
+        saveIntent('admin');
+      } else {
+        try {
+          const bSnap = await getDoc(doc(db, 'barbers_private', user.uid));
+          if (bSnap.exists()) {
+            setActiveRole('barber');
+            saveIntent('barber');
+          } else {
+            setActiveRole('customer');
+            saveIntent('customer');
+          }
+        } catch {
+          setActiveRole('customer');
+        }
+      }
+      setAuthReady(true);
+    });
+    return () => {
+      unsubSheets();
+      unsubAuth();
+    };
+  }, []);
+
+  // Auto-toast expiry
   useEffect(() => {
     if (!toast) return;
-    const timer = window.setTimeout(() => setToast(null), 4000);
+    const timer = window.setTimeout(() => setToast(null), 4500);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // --- Public live listeners (work on Homepage even before sign-in) ---
+  useEffect(() => {
+    const unsubServices = onSnapshot(
+      query(collection(db, 'services'), limit(60)),
+      (snap) => {
+        const list: SalonService[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id || docSnap.id),
+            name: String(d.name || ''),
+            description: String(d.description || ''),
+            price: Number(d.price ?? 0),
+            durationMinutes: Number(d.durationMinutes ?? 30),
+            imageUrl: typeof d.imageUrl === 'string' ? d.imageUrl : undefined,
+            category: String(d.category || 'Hair'),
+            isActive: d.isActive !== false,
+            createdAt: toIso(d.createdAt),
+            updatedAt: toIso(d.updatedAt),
+          };
+        });
+        list.sort((a, b) => a.price - b.price);
+        setServices(list);
+      },
+      (err) => {
+        console.error('Services listener error:', err);
+      }
+    );
+
+    const unsubSchedules = onSnapshot(
+      query(collection(db, 'schedules'), limit(100)),
+      (snap) => {
+        const map: Record<string, BarberSchedule> = {};
+        snap.docs.forEach((docSnap) => {
+          const d = docSnap.data();
+          const bId = String(d.barberId || docSnap.id);
+          map[bId] = {
+            barberId: bId,
+            slotDurationMinutes: (d.slotDurationMinutes as 30 | 45 | 60) || 45,
+            bufferMinutes: (d.bufferMinutes as 0 | 5 | 10 | 15) || 0,
+            emailNotifications: d.emailNotifications !== false,
+            days: (d.days as BarberSchedule['days']) || createDefaultSchedule(bId).days,
+            updatedAt: toIso(d.updatedAt),
+          };
+        });
+        setSchedules(map);
+      },
+      (err) => {
+        console.error('Schedules listener error:', err);
+      }
+    );
+
+    const unsubApprovedBarbers = onSnapshot(
+      query(
+        collection(db, 'barbers_public'),
+        where('approvalStatus', '==', 'approved'),
+        limit(100)
+      ),
+      (snap) => {
+        const list = snap.docs.map((docSnap) => mapPublicBarberDoc(docSnap.id, docSnap.data()));
+        list.sort((a, b) => a.fullName.localeCompare(b.fullName));
+        setPublicBarbers(list);
+      },
+      (err) => {
+        console.error('Approved barbers listener error:', err);
+      }
+    );
+
+    const unsubSlots = onSnapshot(
+      query(collection(db, 'booking_slots'), where('active', '==', true), limit(400)),
+      (snap) => {
+        const list: BookingSlot[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            slotId: String(d.slotId || docSnap.id),
+            barberId: String(d.barberId || ''),
+            barberOwnerId: String(d.barberOwnerId || d.barberId || ''),
+            ownerId: String(d.ownerId || ''),
+            appointmentId: String(d.appointmentId || ''),
+            date: String(d.date || ''),
+            timeSlot: String(d.timeSlot || ''),
+            active: d.active !== false,
+          };
+        });
+        setBookedSlots(list);
+      },
+      (err) => {
+        console.error('Booking slots listener error:', err);
+      }
+    );
+
+    return () => {
+      unsubServices();
+      unsubSchedules();
+      unsubApprovedBarbers();
+      unsubSlots();
+    };
+  }, []);
+
+  // --- Role-scoped live listeners ---
+  useEffect(() => {
+    if (!authReady || !firebaseUser || !activeRole) return;
+    const uid = firebaseUser.uid;
+    const unsubs: (() => void)[] = [];
+
+    if (activeRole === 'admin' && isVerifiedAdminUser) {
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'barbers_public'), limit(100)),
+          (snap) => {
+            setAdminPublicBarbers(
+              snap.docs.map((d) => mapPublicBarberDoc(d.id, d.data()))
+            );
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'barbers_public')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'barbers_private'), limit(100)),
+          (snap) => {
+            const map: Record<string, BarberPrivateData> = {};
+            snap.docs.forEach((d) => {
+              map[d.id] = mapPrivateBarberDoc(d.data());
+            });
+            setPrivateBarberMap(map);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'barbers_private')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'customers'), limit(200)),
+          (snap) => {
+            const list: CustomerProfile[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                userId: String(d.userId || docSnap.id),
+                fullName: String(d.fullName || 'Customer'),
+                email: String(d.email || ''),
+                phone: String(d.phone || ''),
+                gender: (d.gender as Gender) || 'Male',
+                avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : undefined,
+                createdAt: toIso(d.createdAt),
+                updatedAt: toIso(d.updatedAt),
+              };
+            });
+            setCustomers(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'appointments'), limit(200)),
+          (snap) => {
+            const list: Appointment[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerEmail: String(d.customerEmail || ''),
+                customerPhone: String(d.customerPhone || ''),
+                barberId: String(d.barberId || ''),
+                barberName: String(d.barberName || ''),
+                barberRateQar: Number(d.barberRateQar ?? 0),
+                serviceId: String(d.serviceId || ''),
+                serviceName: String(d.serviceName || ''),
+                servicePrice: Number(d.servicePrice ?? 0),
+                serviceDuration: Number(d.serviceDuration ?? 30),
+                date: String(d.date || ''),
+                timeSlot: String(d.timeSlot || ''),
+                endTime: String(d.endTime || ''),
+                notes: String(d.notes || ''),
+                status: (d.status as AppointmentStatus) || 'pending',
+                createdAt: toIso(d.createdAt),
+                updatedAt: toIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setAppointments(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'appointments')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'notifications'),
+            where('recipientRole', '==', 'admin'),
+            limit(100)
+          ),
+          (snap) => {
+            const list: AppNotification[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                recipientId: String(d.recipientId || 'admin-owner'),
+                recipientRole: 'admin',
+                title: String(d.title || ''),
+                message: String(d.message || ''),
+                appointmentId:
+                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
+                isRead: Boolean(d.isRead),
+                createdAt: toIso(d.createdAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setNotifications(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'contact_messages'), limit(100)),
+          (snap) => {
+            const list: ContactMessage[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                name: String(d.name || ''),
+                email: String(d.email || ''),
+                phone: String(d.phone || ''),
+                subject: String(d.subject || ''),
+                message: String(d.message || ''),
+                createdAt: toIso(d.createdAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setContactMessages(list);
+          },
+          (err) => handleFirestoreError(err, OperationType.LIST, 'contact_messages')
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'settings', 'salon'),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              const d = docSnap.data();
+              setSpreadsheetId(typeof d.spreadsheetId === 'string' ? d.spreadsheetId : null);
+              setSpreadsheetTitle(
+                typeof d.spreadsheetTitle === 'string' ? d.spreadsheetTitle : null
+              );
+              setSpreadsheetUrl(typeof d.spreadsheetUrl === 'string' ? d.spreadsheetUrl : null);
+              setLastSyncedAt(typeof d.lastSyncedAt === 'string' ? d.lastSyncedAt : null);
+            }
+          },
+          (err) => {
+            console.error('Settings listener error:', err);
+          }
+        )
+      );
+    } else if (activeRole === 'barber') {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'barbers_public', uid),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              setOwnPublicBarber(mapPublicBarberDoc(docSnap.id, docSnap.data()));
+            } else {
+              setOwnPublicBarber(null);
+            }
+          },
+          (err) => console.error('Own public barber listener error:', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'barbers_private', uid),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              setOwnPrivateBarber(mapPrivateBarberDoc(docSnap.data()));
+            } else {
+              setOwnPrivateBarber(null);
+            }
+          },
+          (err) => console.error('Own private barber listener error:', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'appointments'), where('barberId', '==', uid), limit(200)),
+          (snap) => {
+            const list: Appointment[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerEmail: String(d.customerEmail || ''),
+                customerPhone: String(d.customerPhone || ''),
+                barberId: String(d.barberId || ''),
+                barberName: String(d.barberName || ''),
+                barberRateQar: Number(d.barberRateQar ?? 0),
+                serviceId: String(d.serviceId || ''),
+                serviceName: String(d.serviceName || ''),
+                servicePrice: Number(d.servicePrice ?? 0),
+                serviceDuration: Number(d.serviceDuration ?? 30),
+                date: String(d.date || ''),
+                timeSlot: String(d.timeSlot || ''),
+                endTime: String(d.endTime || ''),
+                notes: String(d.notes || ''),
+                status: (d.status as AppointmentStatus) || 'pending',
+                createdAt: toIso(d.createdAt),
+                updatedAt: toIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setAppointments(list);
+          },
+          (err) => console.error('Barber appointments error:', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'notifications'),
+            where('recipientId', '==', uid),
+            limit(100)
+          ),
+          (snap) => {
+            const list: AppNotification[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                recipientId: String(d.recipientId || uid),
+                recipientRole: (d.recipientRole as UserRole) || 'barber',
+                title: String(d.title || ''),
+                message: String(d.message || ''),
+                appointmentId:
+                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
+                isRead: Boolean(d.isRead),
+                createdAt: toIso(d.createdAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setNotifications(list);
+          },
+          (err) => console.error('Barber notifications error:', err)
+        )
+      );
+    } else if (activeRole === 'customer') {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'customers', uid),
+          (docSnap) => {
+            if (docSnap.exists()) {
+              const d = docSnap.data();
+              setOwnCustomer({
+                id: String(d.id || docSnap.id),
+                userId: String(d.userId || uid),
+                fullName: String(d.fullName || firebaseUser.displayName || 'Customer'),
+                email: String(d.email || firebaseUser.email || ''),
+                phone: String(d.phone || ''),
+                gender: (d.gender as Gender) || 'Male',
+                avatarUrl: typeof d.avatarUrl === 'string' ? d.avatarUrl : undefined,
+                createdAt: toIso(d.createdAt),
+                updatedAt: toIso(d.updatedAt),
+              });
+            } else {
+              setOwnCustomer(null);
+            }
+          },
+          (err) => console.error('Customer profile error:', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(collection(db, 'appointments'), where('customerId', '==', uid), limit(200)),
+          (snap) => {
+            const list: Appointment[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
+                customerId: String(d.customerId || ''),
+                customerName: String(d.customerName || ''),
+                customerEmail: String(d.customerEmail || ''),
+                customerPhone: String(d.customerPhone || ''),
+                barberId: String(d.barberId || ''),
+                barberName: String(d.barberName || ''),
+                barberRateQar: Number(d.barberRateQar ?? 0),
+                serviceId: String(d.serviceId || ''),
+                serviceName: String(d.serviceName || ''),
+                servicePrice: Number(d.servicePrice ?? 0),
+                serviceDuration: Number(d.serviceDuration ?? 30),
+                date: String(d.date || ''),
+                timeSlot: String(d.timeSlot || ''),
+                endTime: String(d.endTime || ''),
+                notes: String(d.notes || ''),
+                status: (d.status as AppointmentStatus) || 'pending',
+                createdAt: toIso(d.createdAt),
+                updatedAt: toIso(d.updatedAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setAppointments(list);
+          },
+          (err) => console.error('Customer appointments error:', err)
+        )
+      );
+
+      unsubs.push(
+        onSnapshot(
+          query(
+            collection(db, 'notifications'),
+            where('recipientId', '==', uid),
+            limit(100)
+          ),
+          (snap) => {
+            const list: AppNotification[] = snap.docs.map((docSnap) => {
+              const d = docSnap.data();
+              return {
+                id: String(d.id || docSnap.id),
+                recipientId: String(d.recipientId || uid),
+                recipientRole: (d.recipientRole as UserRole) || 'customer',
+                title: String(d.title || ''),
+                message: String(d.message || ''),
+                appointmentId:
+                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
+                isRead: Boolean(d.isRead),
+                createdAt: toIso(d.createdAt),
+              };
+            });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            setNotifications(list);
+          },
+          (err) => console.error('Customer notifications error:', err)
+        )
+      );
+    }
+
+    return () => {
+      unsubs.forEach((fn) => fn());
+    };
+  }, [authReady, firebaseUser, activeRole, isVerifiedAdminUser]);
+
+  // --- Merged views (STRICT PRIVACY: customers only ever see publicBarbers!) ---
+  const barbers = useMemo<BarberProfile[]>(() => {
+    if (cloudAdminConnected) {
+      const merged = adminPublicBarbers.map((pub) => {
+        const priv = privateBarberMap[pub.id];
+        if (!priv) return pub;
+        return {
+          ...pub,
+          email: priv.email,
+          qid: priv.qid,
+          dateOfBirth: priv.dateOfBirth,
+          nationality: priv.nationality,
+        };
+      });
+      merged.sort((a, b) => {
+        if (a.approvalStatus === 'pending' && b.approvalStatus !== 'pending') return -1;
+        if (b.approvalStatus === 'pending' && a.approvalStatus !== 'pending') return 1;
+        return b.createdAt.localeCompare(a.createdAt);
+      });
+      return merged;
+    }
+    return publicBarbers;
+  }, [cloudAdminConnected, adminPublicBarbers, privateBarberMap, publicBarbers]);
+
+  const currentBarber = useMemo<BarberProfile | null>(() => {
+    if (activeRole !== 'barber' || !firebaseUser) return null;
+    if (ownPublicBarber) {
+      return {
+        ...ownPublicBarber,
+        email: ownPrivateBarber?.email || firebaseUser.email || '',
+        qid: ownPrivateBarber?.qid || '',
+        dateOfBirth: ownPrivateBarber?.dateOfBirth || '',
+        nationality: ownPrivateBarber?.nationality || '',
+      };
+    }
+    // Temporary onboarding draft object before first Firestore save
+    const now = new Date().toISOString();
+    return {
+      id: firebaseUser.uid,
+      userId: firebaseUser.uid,
+      fullName: firebaseUser.displayName || '',
+      email: firebaseUser.email || '',
+      phone: '',
+      gender: 'Male',
+      qid: '',
+      dateOfBirth: '',
+      nationality: 'Bangladeshi',
+      rateQar: 45,
+      avatarUrl: firebaseUser.photoURL || undefined,
+      portfolioImages: [],
+      bio: '',
+      yearsExperience: 2,
+      skills: ['Haircut', 'Beard Trim'],
+      position: 'Barber',
+      workingDays: ['monday', 'tuesday', 'thursday', 'friday', 'saturday'],
+      approvalStatus: 'pending',
+      profileCompleted: false,
+      isActive: true,
+      rating: 5.0,
+      reviewCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }, [activeRole, firebaseUser, ownPublicBarber, ownPrivateBarber]);
+
+  const currentCustomer = useMemo<CustomerProfile | null>(() => {
+    if (activeRole !== 'customer' || !firebaseUser) return null;
+    if (ownCustomer) return ownCustomer;
+    const now = new Date().toISOString();
+    return {
+      id: firebaseUser.uid,
+      userId: firebaseUser.uid,
+      fullName: firebaseUser.displayName || 'Customer',
+      email: firebaseUser.email || '',
+      phone: '',
+      gender: 'Male',
+      avatarUrl: firebaseUser.photoURL || undefined,
+      createdAt: now,
+      updatedAt: now,
+    };
+  }, [activeRole, firebaseUser, ownCustomer]);
+
+  const currentUser = useMemo<UserAccount | null>(() => {
+    if (localAdminMode && !cloudAdminConnected) {
+      return {
+        id: 'admin-owner',
+        email: ADMIN_EMAIL,
+        role: 'admin',
+        fullName: 'Noyon (Admin)',
+        phone: '+974 5000 0100',
+        gender: 'Male',
+        authProvider: 'email',
+        createdAt: new Date().toISOString(),
+      };
+    }
+    if (!firebaseUser || !activeRole) return null;
+    if (activeRole === 'admin' && isVerifiedAdminUser) {
+      return {
+        id: firebaseUser.uid,
+        email: firebaseUser.email || ADMIN_EMAIL,
+        role: 'admin',
+        fullName: firebaseUser.displayName || 'Noyon (Admin)',
+        phone: '+974 5000 0100',
+        gender: 'Male',
+        avatarUrl: firebaseUser.photoURL || undefined,
+        authProvider: 'google',
+        createdAt: new Date().toISOString(),
+      };
+    }
+    if (activeRole === 'barber') {
+      return {
+        id: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        role: 'barber',
+        fullName: currentBarber?.fullName || firebaseUser.displayName || 'Barber',
+        phone: currentBarber?.phone || '',
+        gender: currentBarber?.gender || 'Male',
+        avatarUrl: currentBarber?.avatarUrl || firebaseUser.photoURL || undefined,
+        authProvider: 'google',
+        createdAt: currentBarber?.createdAt || new Date().toISOString(),
+      };
+    }
+    if (activeRole === 'customer') {
+      return {
+        id: firebaseUser.uid,
+        email: firebaseUser.email || '',
+        role: 'customer',
+        fullName: currentCustomer?.fullName || firebaseUser.displayName || 'Customer',
+        phone: currentCustomer?.phone || '',
+        gender: currentCustomer?.gender || 'Male',
+        avatarUrl: currentCustomer?.avatarUrl || firebaseUser.photoURL || undefined,
+        authProvider: 'google',
+        createdAt: currentCustomer?.createdAt || new Date().toISOString(),
+      };
+    }
+    return null;
+  }, [
+    localAdminMode,
+    cloudAdminConnected,
+    firebaseUser,
+    activeRole,
+    isVerifiedAdminUser,
+    currentBarber,
+    currentCustomer,
+  ]);
+
+  // Display services (fallback to starter services only on public Homepage read if DB empty)
+  const effectiveServices = services;
 
   const showToast = (message: string, tone: 'success' | 'error' = 'success') => {
     setToast({ message, tone });
   };
-
   const clearToast = () => setToast(null);
 
   const openAuthModal = (portal: UserRole, mode: 'login' | 'register' = 'login') => {
     setAuthModal({ open: true, portal, mode });
   };
-
   const closeAuthModal = () => {
     setAuthModal((prev) => ({ ...prev, open: false }));
   };
-
-  const currentUser = useMemo(
-    () => state.users.find((u) => u.id === state.currentUserId) ?? null,
-    [state.users, state.currentUserId]
-  );
-
-  const currentBarber = useMemo(() => {
-    if (!currentUser || currentUser.role !== 'barber') return null;
-    return state.barbers.find((b) => b.userId === currentUser.id) ?? null;
-  }, [currentUser, state.barbers]);
-
-  const currentCustomer = useMemo(() => {
-    if (!currentUser || currentUser.role !== 'customer') return null;
-    return state.customers.find((c) => c.userId === currentUser.id) ?? null;
-  }, [currentUser, state.customers]);
 
   const jumpToBooking = (barberId?: string, serviceId?: string) => {
     if (barberId) setPreselectedBarberId(barberId);
@@ -331,18 +1045,44 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   };
 
   // --- Google Sheets Connection & Sync ---
+  const saveSheetMeta = async (meta: {
+    spreadsheetId: string;
+    spreadsheetTitle: string;
+    spreadsheetUrl: string;
+    lastSyncedAt?: string;
+  }) => {
+    if (!cloudAdminConnected) return;
+    try {
+      await setDoc(
+        doc(db, 'settings', 'salon'),
+        stripUndefined({
+          spreadsheetId: meta.spreadsheetId,
+          spreadsheetTitle: meta.spreadsheetTitle,
+          spreadsheetUrl: meta.spreadsheetUrl,
+          lastSyncedAt: meta.lastSyncedAt || lastSyncedAt || undefined,
+          updatedAt: serverTimestamp(),
+        }),
+        { merge: true }
+      );
+    } catch (err) {
+      console.error('Could not save sheet metadata:', err);
+    }
+  };
+
   const connectGoogleSheetsAuth = async (): Promise<ActionResult> => {
     try {
       const { user, accessToken } = await signInWithGoogleSheets();
-      setGoogleUser(user);
       setSheetsAccessToken(accessToken);
+      if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+        setActiveRole('admin');
+        saveIntent('admin');
+        setLocalAdminMode(false);
+      }
       showToast(`Connected Google Sheets as ${user.email}.`);
       return { ok: true };
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? err.message
-          : 'Google Sign-In was cancelled or blocked.';
+        err instanceof Error ? err.message : 'Google Sign-In was cancelled or blocked.';
       return { ok: false, error: msg };
     }
   };
@@ -350,358 +1090,233 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   const loginAdminWithGoogle = async (): Promise<ActionResult> => {
     try {
       const { user, accessToken } = await signInWithGoogleSheets();
-      setGoogleUser(user);
-      setSheetsAccessToken(accessToken);
-
-      const signedInEmail = (user.email || '').toLowerCase();
-      if (signedInEmail !== ADMIN_EMAIL.toLowerCase()) {
-        // Strict admin protection: only owner email enters Admin Console
+      const email = (user.email || '').toLowerCase();
+      if (email !== ADMIN_EMAIL) {
         return {
           ok: false,
-          error: `Only Admin (${ADMIN_EMAIL}) can access the Admin Console. You signed in as ${user.email}.`,
+          error: `Access denied. Only owner account (${ADMIN_EMAIL}) can open Admin Console.`,
         };
       }
-
-      const adminAccount = state.users.find((u) => u.role === 'admin');
-      if (adminAccount) {
-        setState((prev) => ({ ...prev, currentUserId: adminAccount.id }));
-      }
+      setSheetsAccessToken(accessToken);
+      setActiveRole('admin');
+      saveIntent('admin');
+      setLocalAdminMode(false);
       closeAuthModal();
       setRoute('admin');
-      showToast(`Welcome Admin (${user.email}). Google Sheets is connected.`);
+      showToast(`Signed in as Admin (${user.email}). Live cloud database connected.`);
       return { ok: true };
     } catch (err) {
       const msg =
-        err instanceof Error
-          ? err.message
-          : 'Google Sign-In was cancelled or blocked. Allow pop-ups and try again.';
+        err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
       return { ok: false, error: msg };
     }
   };
 
-  const createAndLinkSpreadsheet = async (
-    title = 'STYLE ZONE SALOON — Master Data'
-  ): Promise<ActionResult> => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Only Admin can connect Google Sheets.' };
-    }
+  const createAndLinkSpreadsheet = async (title?: string): Promise<ActionResult> => {
     if (!sheetsAccessToken) {
-      return { ok: false, error: 'Please sign in with Google first.' };
+      return { ok: false, error: 'Please sign in with Google first to connect Sheets.' };
     }
     try {
-      const meta = await createSalonSpreadsheet(sheetsAccessToken, title);
+      const created = await createSalonSpreadsheet(
+        sheetsAccessToken,
+        title || 'STYLE ZONE SALOON — Master Data'
+      );
       const syncRes = await syncSalonDataToSheets({
-        spreadsheetId: meta.spreadsheetId,
+        spreadsheetId: created.spreadsheetId,
         accessToken: sheetsAccessToken,
-        barbers: state.barbers,
-        schedules: state.schedules,
-        customers: state.customers,
-        appointments: state.appointments,
+        barbers,
+        schedules,
+        customers,
+        appointments,
       });
-      setState((prev) => ({
-        ...prev,
-        spreadsheetId: meta.spreadsheetId,
-        spreadsheetTitle: meta.title,
-        spreadsheetUrl: meta.spreadsheetUrl,
+      setSpreadsheetId(created.spreadsheetId);
+      setSpreadsheetTitle(created.title);
+      setSpreadsheetUrl(created.spreadsheetUrl);
+      setLastSyncedAt(syncRes.syncedAt);
+      await saveSheetMeta({
+        spreadsheetId: created.spreadsheetId,
+        spreadsheetTitle: created.title,
+        spreadsheetUrl: created.spreadsheetUrl,
         lastSyncedAt: syncRes.syncedAt,
-      }));
-      showToast(`Created & synced "${meta.title}" in Google Sheets.`);
+      });
+      showToast(
+        `Created "${created.title}" & synced ${syncRes.barbersCount} barbers, ${syncRes.customersCount} customers, ${syncRes.bookingsCount} bookings.`
+      );
       return { ok: true };
     } catch (err) {
-      if (err instanceof SheetsAuthError) {
-        setSheetsAccessToken(null);
-      }
-      const msg = err instanceof Error ? err.message : 'Failed to create Google Sheet.';
-      return { ok: false, error: msg };
+      if (err instanceof SheetsAuthError) setSheetsAccessToken(null);
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not create Google Sheet.',
+      };
     }
   };
 
-  const linkExistingSpreadsheet = async (
-    rawIdOrUrl: string
-  ): Promise<ActionResult> => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Only Admin can connect Google Sheets.' };
-    }
+  const linkExistingSpreadsheet = async (rawId: string): Promise<ActionResult> => {
     if (!sheetsAccessToken) {
       return { ok: false, error: 'Please sign in with Google first.' };
     }
-    const trimmed = rawIdOrUrl.trim();
-    const match = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-    const spreadsheetId = match ? match[1] : trimmed;
-    if (!spreadsheetId) {
-      return { ok: false, error: 'Enter a valid Google Sheet URL or Spreadsheet ID.' };
+    const idClean = rawId.trim();
+    const urlMatch = idClean.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
+    const extractedId = urlMatch ? urlMatch[1] : idClean;
+    if (!extractedId || extractedId.length < 15) {
+      return { ok: false, error: 'Paste a valid Google Sheet URL or Spreadsheet ID.' };
     }
     try {
-      const meta = await getSpreadsheetMetadata(spreadsheetId, sheetsAccessToken);
-      setState((prev) => ({
-        ...prev,
+      const meta = await getSpreadsheetMetadata(extractedId, sheetsAccessToken);
+      setSpreadsheetId(meta.spreadsheetId);
+      setSpreadsheetTitle(meta.title);
+      setSpreadsheetUrl(meta.spreadsheetUrl);
+      await saveSheetMeta({
         spreadsheetId: meta.spreadsheetId,
         spreadsheetTitle: meta.title,
         spreadsheetUrl: meta.spreadsheetUrl,
-      }));
-      showToast(`Linked spreadsheet "${meta.title}". Click Sync Now to write data.`);
+      });
+      showToast(`Linked Google Sheet "${meta.title}".`);
       return { ok: true };
     } catch (err) {
-      if (err instanceof SheetsAuthError) {
-        setSheetsAccessToken(null);
-      }
-      const msg =
-        err instanceof Error ? err.message : 'Could not access that Google Sheet.';
-      return { ok: false, error: msg };
+      if (err instanceof SheetsAuthError) setSheetsAccessToken(null);
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Could not access that Google Sheet.',
+      };
     }
   };
 
   const syncNowToGoogleSheets = async (): Promise<ActionResult> => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Only Admin can sync data to Google Sheets.' };
-    }
     if (!sheetsAccessToken) {
-      return { ok: false, error: 'Please sign in with Google to refresh your session.' };
+      return { ok: false, error: 'Google session expired. Click Sign in with Google again.' };
     }
-    if (!state.spreadsheetId) {
+    if (!spreadsheetId) {
       return { ok: false, error: 'Create or link a Google Sheet first.' };
     }
     try {
       const syncRes = await syncSalonDataToSheets({
-        spreadsheetId: state.spreadsheetId,
+        spreadsheetId,
         accessToken: sheetsAccessToken,
-        barbers: state.barbers,
-        schedules: state.schedules,
-        customers: state.customers,
-        appointments: state.appointments,
+        barbers,
+        schedules,
+        customers,
+        appointments,
       });
-      setState((prev) => ({
-        ...prev,
-        lastSyncedAt: syncRes.syncedAt,
-      }));
+      setLastSyncedAt(syncRes.syncedAt);
+      if (spreadsheetTitle && spreadsheetUrl) {
+        await saveSheetMeta({
+          spreadsheetId,
+          spreadsheetTitle,
+          spreadsheetUrl,
+          lastSyncedAt: syncRes.syncedAt,
+        });
+      }
       showToast(
         `Synced ${syncRes.barbersCount} barbers, ${syncRes.customersCount} customers, and ${syncRes.bookingsCount} bookings to Google Sheets.`
       );
       return { ok: true };
     } catch (err) {
-      if (err instanceof SheetsAuthError) {
-        setSheetsAccessToken(null);
+      if (err instanceof SheetsAuthError) setSheetsAccessToken(null);
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Google Sheets sync failed.',
+      };
+    }
+  };
+
+  // --- Real Google Sign-In for Customers ---
+  const loginCustomerWithGoogle = async (prefill?: {
+    fullName?: string;
+    phone?: string;
+    gender?: Gender;
+  }): Promise<ActionResult> => {
+    try {
+      const user = await signInWithGoogleAccount();
+      setActiveRole('customer');
+      saveIntent('customer');
+      setLocalAdminMode(false);
+
+      const custRef = doc(db, 'customers', user.uid);
+      const snap = await getDoc(custRef);
+      if (!snap.exists()) {
+        const avatar = isValidAvatarStr(user.photoURL || undefined);
+        await setDoc(
+          custRef,
+          stripUndefined({
+            id: user.uid,
+            userId: user.uid,
+            fullName: (prefill?.fullName?.trim() || user.displayName || 'Customer').slice(0, 100),
+            email: (user.email || '').slice(0, 160),
+            phone: (prefill?.phone?.trim() || '').slice(0, 40),
+            gender: prefill?.gender || 'Male',
+            avatarUrl: avatar,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
       }
+
+      closeAuthModal();
+      setRoute('customer');
+      showToast(`Welcome, ${prefill?.fullName?.trim() || user.displayName || 'Customer'}!`);
+      return { ok: true };
+    } catch (err) {
       const msg =
-        err instanceof Error ? err.message : 'Google Sheets sync failed.';
+        err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
       return { ok: false, error: msg };
     }
   };
 
-  // --- Customer Auth (Phone OR Gmail/Email) ---
-  const loginCustomer = (identifierRaw: string, password?: string): ActionResult => {
-    const idClean = identifierRaw.trim();
-    if (!idClean) {
-      return { ok: false, error: 'Enter your phone number or Gmail address.' };
-    }
-    const isEmail = idClean.includes('@');
-    const normalizedPhone = normalizePhone(idClean);
+  // --- Real Google Sign-In for Barbers ---
+  const loginBarberWithGoogle = async (prefill?: {
+    fullName?: string;
+    phone?: string;
+  }): Promise<ActionResult> => {
+    try {
+      const user = await signInWithGoogleAccount();
+      setActiveRole('barber');
+      saveIntent('barber');
+      setLocalAdminMode(false);
 
-    const existing = state.users.find((u) => {
-      if (isEmail) return u.email.toLowerCase() === idClean.toLowerCase();
-      return normalizePhone(u.phone) === normalizedPhone && normalizedPhone.length >= 6;
-    });
-
-    if (existing) {
-      if (existing.role !== 'customer') {
-        return {
-          ok: false,
-          error: `This ${isEmail ? 'email' : 'phone number'} is registered as a ${existing.role} account.`,
-        };
-      }
-      if (password && existing.passwordHash && existing.passwordHash !== password) {
-        return { ok: false, error: 'Incorrect password.' };
-      }
-      setState((prev) => ({ ...prev, currentUserId: existing.id }));
+      const privSnap = await getDoc(doc(db, 'barbers_private', user.uid));
       closeAuthModal();
-      setRoute('customer');
-      showToast(`Welcome back, ${existing.fullName}.`);
-      return { ok: true };
-    }
-
-    // If logging in by phone or Gmail and not found, guide them smoothly to register OR create quick profile
-    return {
-      ok: false,
-      error: `No customer account found for "${idClean}". Switch to Register to create one.`,
-    };
-  };
-
-  const registerCustomer = (
-    fullName: string,
-    emailRaw: string,
-    phoneRaw: string,
-    gender: Gender,
-    password: string
-  ): ActionResult => {
-    const email = emailRaw.trim().toLowerCase();
-    const phone = phoneRaw.trim();
-    if (!fullName.trim() || (!email && !phone)) {
-      return {
-        ok: false,
-        error: 'Enter your name and either a phone number or Gmail address.',
-      };
-    }
-    const effectiveEmail = email || `${normalizePhone(phone)}@phone.stylezone.local`;
-    if (
-      state.users.some(
-        (u) =>
-          (email && u.email.toLowerCase() === email) ||
-          (phone && normalizePhone(u.phone) === normalizePhone(phone) && normalizePhone(phone).length >= 6)
-      )
-    ) {
-      return { ok: false, error: 'An account with this email or phone already exists.' };
-    }
-    const now = new Date().toISOString();
-    const id = generateId('customer');
-    const newUser: UserAccount = {
-      id,
-      email: effectiveEmail,
-      passwordHash: password || undefined,
-      role: 'customer',
-      fullName: fullName.trim(),
-      phone,
-      gender,
-      authProvider: email ? 'google' : 'phone',
-      createdAt: now,
-    };
-    const newCustomer: CustomerProfile = {
-      id,
-      userId: id,
-      fullName: fullName.trim(),
-      email: effectiveEmail,
-      phone,
-      gender,
-      createdAt: now,
-      updatedAt: now,
-    };
-    setState((prev) => ({
-      ...prev,
-      users: [...prev.users, newUser],
-      customers: [...prev.customers, newCustomer],
-      currentUserId: id,
-    }));
-    closeAuthModal();
-    setRoute('customer');
-    showToast('Customer account created.');
-    return { ok: true };
-  };
-
-  // --- Barber Auth (Gmail ID OR Phone Number) ---
-  const loginBarber = (identifierRaw: string, fullNameRaw?: string): ActionResult => {
-    const idClean = identifierRaw.trim();
-    if (!idClean) {
-      return { ok: false, error: 'Enter your Gmail address or phone number.' };
-    }
-    const isEmail = idClean.includes('@');
-    const normalizedPhone = normalizePhone(idClean);
-
-    if (!isEmail && normalizedPhone.length < 6) {
-      return { ok: false, error: 'Enter a valid Gmail address or phone number.' };
-    }
-
-    const existing = state.users.find((u) => {
-      if (isEmail) return u.email.toLowerCase() === idClean.toLowerCase();
-      return normalizePhone(u.phone) === normalizedPhone;
-    });
-
-    if (existing) {
-      if (existing.role !== 'barber') {
-        return {
-          ok: false,
-          error: `This ${isEmail ? 'email' : 'phone number'} belongs to a ${existing.role} account.`,
-        };
-      }
-      const barber = state.barbers.find((b) => b.userId === existing.id);
-      setState((prev) => ({ ...prev, currentUserId: existing.id }));
-      closeAuthModal();
-      if (barber && !barber.profileCompleted) {
+      if (!privSnap.exists() || !privSnap.data()?.profileCompleted) {
+        if (prefill?.fullName?.trim() || prefill?.phone?.trim()) {
+          // Pre-fill stays in state via user displayName / onboarding form
+        }
         setRoute('barber-onboarding');
+        showToast('Complete your barber details and submit for Admin approval.');
       } else {
         setRoute('barber');
+        showToast(`Welcome back, ${privSnap.data().fullName || user.displayName || 'Barber'}.`);
       }
-      showToast(`Welcome back, ${existing.fullName}.`);
       return { ok: true };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Google Sign-In failed. Please try again.';
+      return { ok: false, error: msg };
     }
-
-    // First-time barber login -> route directly to full profile onboarding
-    const now = new Date().toISOString();
-    const id = generateId('barber');
-    const fullName =
-      fullNameRaw?.trim() || (isEmail ? idClean.split('@')[0] : 'New Barber');
-    const email = isEmail
-      ? idClean.toLowerCase()
-      : `${normalizedPhone}@barber.stylezone.local`;
-    const phone = isEmail ? '' : idClean;
-
-    const newUser: UserAccount = {
-      id,
-      email,
-      role: 'barber',
-      fullName,
-      phone,
-      gender: 'Male',
-      authProvider: isEmail ? 'google' : 'phone',
-      createdAt: now,
-    };
-    const newBarber: BarberProfile = {
-      id,
-      userId: id,
-      fullName,
-      email,
-      phone,
-      gender: 'Male',
-      qid: '',
-      dateOfBirth: '',
-      nationality: '',
-      rateQar: 40,
-      portfolioImages: [],
-      bio: '',
-      yearsExperience: 1,
-      skills: ['Haircut'],
-      position: 'Barber',
-      workingDays: ['monday', 'tuesday', 'thursday', 'friday', 'saturday'],
-      approvalStatus: 'pending',
-      profileCompleted: false,
-      isActive: true,
-      rating: 5.0,
-      reviewCount: 0,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const defaultSchedule = createDefaultSchedule(id, newBarber.workingDays);
-    setState((prev) => ({
-      ...prev,
-      users: [...prev.users, newUser],
-      barbers: [...prev.barbers, newBarber],
-      schedules: { ...prev.schedules, [id]: defaultSchedule },
-      currentUserId: id,
-    }));
-    closeAuthModal();
-    setRoute('barber-onboarding');
-    showToast('Complete your private barber details for Admin review.');
-    return { ok: true };
   };
 
+  // --- Local fallback password check for Admin (prompts Google connect for live cloud access) ---
   const loginAdminPassword = (emailRaw: string, password: string): ActionResult => {
     const email = emailRaw.trim().toLowerCase();
-    const admin = state.users.find(
-      (u) => u.role === 'admin' && u.email.toLowerCase() === email
-    );
-    if (!admin || admin.passwordHash !== password) {
+    if (email !== ADMIN_EMAIL || password !== '224452') {
       return {
         ok: false,
         error: `Invalid admin credentials. Owner email: ${ADMIN_EMAIL}`,
       };
     }
-    setState((prev) => ({ ...prev, currentUserId: admin.id }));
+    setLocalAdminMode(true);
+    setActiveRole('admin');
+    saveIntent('admin');
     closeAuthModal();
     setRoute('admin');
-    showToast('Signed in to Admin Console.');
+    showToast('Opened Admin Console. Click "Sign in with Google" inside to sync live cloud data.');
     return { ok: true };
   };
 
   const logout = () => {
-    setState((prev) => ({ ...prev, currentUserId: null }));
+    setLocalAdminMode(false);
+    setActiveRole(null);
+    saveIntent(null);
     setPreselectedBarberId(null);
     setPreselectedServiceId(null);
     setRoute('home');
@@ -709,46 +1324,57 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     showToast('You have been signed out.');
   };
 
-  const updateCustomerProfile: SalonContextValue['updateCustomerProfile'] = (
+  // --- Customer Profile Update ---
+  const updateCustomerProfile: SalonContextValue['updateCustomerProfile'] = async (
     updates
   ) => {
-    if (!currentUser || currentUser.role !== 'customer') {
-      return { ok: false, error: 'Unauthorized action.' };
+    if (!firebaseUser || activeRole !== 'customer') {
+      return { ok: false, error: 'Please sign in with Google as a Customer.' };
     }
-    const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      users: prev.users.map((u) =>
-        u.id === currentUser.id
-          ? {
-              ...u,
-              fullName: updates.fullName.trim() || u.fullName,
-              phone: updates.phone.trim(),
-              gender: updates.gender ?? u.gender,
-              avatarUrl: updates.avatarUrl ?? u.avatarUrl,
-            }
-          : u
-      ),
-      customers: prev.customers.map((c) =>
-        c.userId === currentUser.id
-          ? {
-              ...c,
-              fullName: updates.fullName.trim() || c.fullName,
-              phone: updates.phone.trim(),
-              gender: updates.gender ?? c.gender,
-              avatarUrl: updates.avatarUrl ?? c.avatarUrl,
-              updatedAt: now,
-            }
-          : c
-      ),
-    }));
-    showToast('Profile updated.');
-    return { ok: true };
+    const uid = firebaseUser.uid;
+    const path = `customers/${uid}`;
+    try {
+      const ref = doc(db, 'customers', uid);
+      const snap = await getDoc(ref);
+      const avatar = isValidAvatarStr(updates.avatarUrl);
+      if (!snap.exists()) {
+        await setDoc(
+          ref,
+          stripUndefined({
+            id: uid,
+            userId: uid,
+            fullName: updates.fullName.trim().slice(0, 100) || firebaseUser.displayName || 'Customer',
+            email: (firebaseUser.email || '').slice(0, 160),
+            phone: updates.phone.trim().slice(0, 40),
+            gender: updates.gender || 'Male',
+            avatarUrl: avatar,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else {
+        await updateDoc(
+          ref,
+          stripUndefined({
+            fullName: updates.fullName.trim().slice(0, 100) || 'Customer',
+            phone: updates.phone.trim().slice(0, 40),
+            gender: updates.gender || 'Male',
+            avatarUrl: avatar,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+      showToast('Profile saved live to cloud.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, path);
+    }
   };
 
-  const saveBarberProfile: SalonContextValue['saveBarberProfile'] = (updates) => {
-    if (!currentUser || currentUser.role !== 'barber') {
-      return { ok: false, error: 'Unauthorized action.' };
+  // --- Barber Profile Save (Public + Private split + Admin Approval Request) ---
+  const saveBarberProfile: SalonContextValue['saveBarberProfile'] = async (updates) => {
+    if (!firebaseUser || activeRole !== 'barber') {
+      return { ok: false, error: 'Please sign in with Google as a Barber.' };
     }
     if (!updates.fullName.trim() || !updates.phone.trim()) {
       return { ok: false, error: 'Full name and phone number are required.' };
@@ -756,417 +1382,596 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!updates.qid.trim()) {
       return { ok: false, error: 'Qatar ID (QID) is required for Admin verification.' };
     }
-    const now = new Date().toISOString();
-    setState((prev) => {
-      const existingSchedule = prev.schedules[currentUser.id];
-      const nextSchedule = existingSchedule
-        ? {
-            ...existingSchedule,
-            days: Object.fromEntries(
-              Object.entries(existingSchedule.days).map(([dayKey, dayValue]) => [
-                dayKey,
-                updates.workingDays.includes(dayKey as DayKey)
-                  ? {
-                      ...dayValue,
-                      enabled: true,
-                      periods:
-                        dayValue.periods.length > 0
-                          ? dayValue.periods
-                          : [{ id: `${dayKey}-p1`, start: '09:00', end: '21:00' }],
-                    }
-                  : { ...dayValue, enabled: false },
-              ])
-            ) as BarberSchedule['days'],
-            updatedAt: now,
-          }
-        : createDefaultSchedule(currentUser.id, updates.workingDays);
+    const uid = firebaseUser.uid;
+    const pubRef = doc(db, 'barbers_public', uid);
+    const privRef = doc(db, 'barbers_private', uid);
+    const schedRef = doc(db, 'schedules', uid);
 
-      return {
-        ...prev,
-        users: prev.users.map((u) =>
-          u.id === currentUser.id
-            ? {
-                ...u,
-                fullName: updates.fullName.trim(),
-                phone: updates.phone.trim(),
-                gender: updates.gender,
-                avatarUrl: updates.avatarUrl ?? u.avatarUrl,
-              }
-            : u
-        ),
-        barbers: prev.barbers.map((b) =>
-          b.userId === currentUser.id
-            ? {
-                ...b,
-                fullName: updates.fullName.trim(),
-                phone: updates.phone.trim(),
-                gender: updates.gender,
-                qid: updates.qid.trim(),
-                dateOfBirth: updates.dateOfBirth,
-                nationality: updates.nationality.trim(),
-                rateQar: Math.max(0, Number(updates.rateQar) || 0),
-                avatarUrl: updates.avatarUrl ?? b.avatarUrl,
-                portfolioImages: updates.portfolioImages,
-                bio: updates.bio.trim(),
-                yearsExperience: Math.max(0, Number(updates.yearsExperience) || 0),
-                skills: updates.skills.length > 0 ? updates.skills : ['Haircut'],
-                position: updates.position.trim() || 'Barber',
-                workingDays: updates.workingDays,
-                profileCompleted: true,
-                updatedAt: now,
-              }
-            : b
-        ),
-        schedules: updates.completeOnboarding
-          ? { ...prev.schedules, [currentUser.id]: nextSchedule }
-          : prev.schedules,
-        notifications: updates.completeOnboarding
-          ? [
-              {
-                id: generateId('notif'),
-                recipientId: 'admin-owner',
-                recipientRole: 'admin',
-                title: 'New Barber Account Request',
-                message: `${updates.fullName.trim()} (${updates.phone.trim()}) submitted their profile & QID (${updates.qid.trim()}) for approval.`,
-                isRead: false,
-                createdAt: now,
-              },
-              ...prev.notifications,
-            ]
-          : prev.notifications,
-      };
-    });
-    if (updates.completeOnboarding) {
-      setRoute('barber');
-      showToast('Request sent to Admin! Your ID will appear to customers after Admin approves.');
-    } else {
-      showToast('Barber profile updated. Private fields remain visible only to Admin.');
+    try {
+      const [pubSnap, privSnap] = await Promise.all([getDoc(pubRef), getDoc(privRef)]);
+      const batch = writeBatch(db);
+      const avatar = isValidAvatarStr(updates.avatarUrl);
+      const safePortfolio = updates.portfolioImages
+        .filter((img) => typeof img === 'string' && img.length <= 200000)
+        .slice(0, 6);
+      const safeSkills = (updates.skills.length > 0 ? updates.skills : ['Haircut']).slice(0, 15);
+      const safeDays = updates.workingDays.slice(0, 7);
+      const rateQar = Math.min(100000, Math.max(0, Number(updates.rateQar) || 0));
+      const yearsExp = Math.min(80, Math.max(0, Number(updates.yearsExperience) || 0));
+
+      if (!pubSnap.exists()) {
+        batch.set(
+          pubRef,
+          stripUndefined({
+            id: uid,
+            userId: uid,
+            fullName: updates.fullName.trim().slice(0, 100),
+            phone: updates.phone.trim().slice(0, 40),
+            gender: updates.gender,
+            rateQar,
+            avatarUrl: avatar,
+            portfolioImages: safePortfolio,
+            bio: updates.bio.trim().slice(0, 1000),
+            yearsExperience: yearsExp,
+            skills: safeSkills,
+            position: (updates.position.trim() || 'Barber').slice(0, 80),
+            workingDays: safeDays,
+            approvalStatus: 'pending',
+            profileCompleted: true,
+            isActive: true,
+            rating: 5.0,
+            reviewCount: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      } else {
+        batch.update(
+          pubRef,
+          stripUndefined({
+            fullName: updates.fullName.trim().slice(0, 100),
+            phone: updates.phone.trim().slice(0, 40),
+            gender: updates.gender,
+            rateQar,
+            avatarUrl: avatar,
+            portfolioImages: safePortfolio,
+            bio: updates.bio.trim().slice(0, 1000),
+            yearsExperience: yearsExp,
+            skills: safeSkills,
+            position: (updates.position.trim() || 'Barber').slice(0, 80),
+            workingDays: safeDays,
+            profileCompleted: true,
+            updatedAt: serverTimestamp(),
+          })
+        );
+      }
+
+      if (!privSnap.exists()) {
+        batch.set(privRef, {
+          id: uid,
+          userId: uid,
+          fullName: updates.fullName.trim().slice(0, 100),
+          email: (firebaseUser.email || '').slice(0, 160),
+          phone: updates.phone.trim().slice(0, 40),
+          gender: updates.gender,
+          qid: updates.qid.trim().slice(0, 40),
+          dateOfBirth: updates.dateOfBirth.slice(0, 20),
+          nationality: updates.nationality.trim().slice(0, 80),
+          rateQar,
+          approvalStatus: 'pending',
+          profileCompleted: true,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        batch.update(privRef, {
+          fullName: updates.fullName.trim().slice(0, 100),
+          phone: updates.phone.trim().slice(0, 40),
+          gender: updates.gender,
+          qid: updates.qid.trim().slice(0, 40),
+          dateOfBirth: updates.dateOfBirth.slice(0, 20),
+          nationality: updates.nationality.trim().slice(0, 80),
+          rateQar,
+          profileCompleted: true,
+          updatedAt: serverTimestamp(),
+        });
+      }
+
+      if (updates.completeOnboarding) {
+        const existingSched = schedules[uid];
+        const nextSched = existingSched
+          ? {
+              ...existingSched,
+              days: Object.fromEntries(
+                Object.entries(existingSched.days).map(([dayKey, dayValue]) => [
+                  dayKey,
+                  safeDays.includes(dayKey as DayKey)
+                    ? {
+                        ...dayValue,
+                        enabled: true,
+                        periods:
+                          dayValue.periods.length > 0
+                            ? dayValue.periods
+                            : [{ id: `${dayKey}-p1`, start: '09:00', end: '21:00' }],
+                      }
+                    : { ...dayValue, enabled: false },
+                ])
+              ) as BarberSchedule['days'],
+            }
+          : createDefaultSchedule(uid, safeDays);
+
+        batch.set(schedRef, {
+          barberId: uid,
+          slotDurationMinutes: nextSched.slotDurationMinutes,
+          bufferMinutes: nextSched.bufferMinutes,
+          emailNotifications: nextSched.emailNotifications,
+          days: nextSched.days,
+          updatedAt: serverTimestamp(),
+        });
+
+        const notifId = generateId('notif');
+        batch.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          senderId: uid,
+          recipientId: 'admin-owner',
+          recipientRole: 'admin',
+          title: 'New Barber Account Request',
+          message: `${updates.fullName.trim()} (${updates.phone.trim()}) submitted their profile & QID for approval.`.slice(
+            0,
+            500
+          ),
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      await batch.commit();
+
+      if (updates.completeOnboarding) {
+        setRoute('barber');
+        showToast(
+          'Request sent live to Admin! Your ID will appear to customers after Admin accepts.'
+        );
+      } else {
+        showToast('Barber profile saved live. QID, DOB & Nationality stay private to Admin.');
+      }
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `barbers_public/${uid}`);
     }
-    return { ok: true };
   };
 
-  const saveBarberSchedule: SalonContextValue['saveBarberSchedule'] = (schedule) => {
-    if (!currentUser || currentUser.role !== 'barber' || currentUser.id !== schedule.barberId) {
+  // --- Barber Schedule Save ---
+  const saveBarberSchedule: SalonContextValue['saveBarberSchedule'] = async (
+    schedule
+  ) => {
+    if (!firebaseUser || activeRole !== 'barber' || firebaseUser.uid !== schedule.barberId) {
       return { ok: false, error: 'You can only edit your own schedule.' };
     }
-    const now = new Date().toISOString();
-    const activeDays = (Object.keys(schedule.days) as DayKey[]).filter(
-      (d) => schedule.days[d].enabled && schedule.days[d].periods.length > 0
-    );
-    setState((prev) => ({
-      ...prev,
-      schedules: {
-        ...prev.schedules,
-        [schedule.barberId]: { ...schedule, updatedAt: now },
-      },
-      barbers: prev.barbers.map((b) =>
-        b.userId === schedule.barberId
-          ? { ...b, workingDays: activeDays, updatedAt: now }
-          : b
-      ),
-    }));
-    showToast('Schedule saved. Customer availability updated immediately.');
-    return { ok: true };
+    try {
+      await setDoc(doc(db, 'schedules', schedule.barberId), {
+        barberId: schedule.barberId,
+        slotDurationMinutes: schedule.slotDurationMinutes,
+        bufferMinutes: schedule.bufferMinutes,
+        emailNotifications: schedule.emailNotifications,
+        days: schedule.days,
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Availability schedule saved live.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `schedules/${schedule.barberId}`);
+    }
   };
 
-  const bookAppointment: SalonContextValue['bookAppointment'] = (input) => {
-    if (!currentUser || currentUser.role !== 'customer') {
-      return { ok: false, error: 'Please sign in as a customer to book.' };
+  // --- Atomic Double-Booking-Proof Appointment Creation ---
+  const bookAppointment: SalonContextValue['bookAppointment'] = async (input) => {
+    if (!firebaseUser || activeRole !== 'customer') {
+      return { ok: false, error: 'Sign in with Google as a Customer to book.' };
     }
-    const barber = state.barbers.find((b) => b.id === input.barberId);
-    if (!barber || barber.approvalStatus !== 'approved' || !barber.isActive) {
+    const barber = publicBarbers.find(
+      (b) => b.id === input.barberId && b.approvalStatus === 'approved' && b.isActive
+    );
+    if (!barber) {
       return { ok: false, error: 'Selected barber is not currently available.' };
     }
-    const service = state.services.find((s) => s.id === input.serviceId && s.isActive);
+    const service = effectiveServices.find((s) => s.id === input.serviceId);
     if (!service) {
       return { ok: false, error: 'Selected service is no longer available.' };
     }
-    const schedule = state.schedules[barber.id];
-    const slotDuration = schedule?.slotDurationMinutes || 45;
-    const endTime = minutesToTime(timeToMinutes(input.timeSlot) + slotDuration);
 
-    if (isSlotBooked(barber.id, input.date, input.timeSlot, endTime, state.appointments)) {
-      return {
-        ok: false,
-        error: 'That time slot was just booked. Please pick another time.',
+    const slotId = makeSlotId(input.barberId, input.date, input.timeSlot);
+    const appointmentId = generateBookingId();
+    const endTime = minutesToTime(
+      timeToMinutes(input.timeSlot) + service.durationMinutes
+    );
+
+    const apptRef = doc(db, 'appointments', appointmentId);
+    const slotRef = doc(db, 'booking_slots', slotId);
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const slotSnap = await tx.get(slotRef);
+        if (slotSnap.exists() && slotSnap.data()?.active === true) {
+          throw new Error('SLOT_TAKEN');
+        }
+        if (slotSnap.exists()) {
+          tx.update(slotRef, {
+            ownerId: firebaseUser.uid,
+            appointmentId,
+            active: true,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          tx.set(slotRef, {
+            slotId,
+            barberId: barber.id,
+            barberOwnerId: barber.userId,
+            ownerId: firebaseUser.uid,
+            appointmentId,
+            date: input.date,
+            timeSlot: input.timeSlot,
+            active: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        tx.set(apptRef, {
+          id: appointmentId,
+          slotId,
+          customerId: firebaseUser.uid,
+          customerName: input.customerName.trim().slice(0, 100),
+          customerEmail: (firebaseUser.email || '').slice(0, 160),
+          customerPhone: input.customerPhone.trim().slice(0, 40),
+          barberId: barber.id,
+          barberName: barber.fullName.slice(0, 100),
+          barberRateQar: barber.rateQar,
+          serviceId: service.id,
+          serviceName: service.name.slice(0, 100),
+          servicePrice: service.price,
+          serviceDuration: service.durationMinutes,
+          date: input.date,
+          timeSlot: input.timeSlot,
+          endTime,
+          notes: (input.notes?.trim() || '').slice(0, 500),
+          status: 'pending',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      // Notify barber & Admin live
+      const notifBatch = writeBatch(db);
+      const barberNotifId = generateId('notif');
+      notifBatch.set(doc(db, 'notifications', barberNotifId), {
+        id: barberNotifId,
+        senderId: firebaseUser.uid,
+        recipientId: barber.id,
+        recipientRole: 'barber',
+        title: 'New Booking Request',
+        message: `${input.customerName.trim()} requested ${service.name} (${appointmentId}) on ${input.date} at ${formatTime12Hour(input.timeSlot)}.`.slice(
+          0,
+          500
+        ),
+        appointmentId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      const adminNotifId = generateId('notif');
+      notifBatch.set(doc(db, 'notifications', adminNotifId), {
+        id: adminNotifId,
+        senderId: firebaseUser.uid,
+        recipientId: 'admin-owner',
+        recipientRole: 'admin',
+        title: 'New Appointment Booked',
+        message: `${input.customerName.trim()} booked ${barber.fullName} for ${service.name} (${service.price} QAR) on ${input.date} at ${formatTime12Hour(input.timeSlot)}.`.slice(
+          0,
+          500
+        ),
+        appointmentId,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      await notifBatch.commit().catch(() => {});
+
+      const nowIso = new Date().toISOString();
+      const confirmed: Appointment = {
+        id: appointmentId,
+        slotId,
+        customerId: firebaseUser.uid,
+        customerName: input.customerName.trim(),
+        customerEmail: firebaseUser.email || '',
+        customerPhone: input.customerPhone.trim(),
+        barberId: barber.id,
+        barberName: barber.fullName,
+        barberRateQar: barber.rateQar,
+        serviceId: service.id,
+        serviceName: service.name,
+        servicePrice: service.price,
+        serviceDuration: service.durationMinutes,
+        date: input.date,
+        timeSlot: input.timeSlot,
+        endTime,
+        notes: input.notes?.trim() || '',
+        status: 'pending',
+        createdAt: nowIso,
+        updatedAt: nowIso,
       };
+      showToast(`Booking ${appointmentId} confirmed live!`);
+      return { ok: true, appointment: confirmed };
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+        return {
+          ok: false,
+          error: 'This time slot was just booked by another customer. Choose another time.',
+        };
+      }
+      handleFirestoreError(err, OperationType.CREATE, `appointments/${appointmentId}`);
     }
-
-    const now = new Date().toISOString();
-    const appointment: Appointment = {
-      id: generateBookingId(),
-      customerId: currentUser.id,
-      customerName: input.customerName.trim(),
-      customerEmail: currentUser.email,
-      customerPhone: input.customerPhone.trim(),
-      barberId: barber.id,
-      barberName: barber.fullName,
-      barberRateQar: barber.rateQar,
-      serviceId: service.id,
-      serviceName: service.name,
-      servicePrice: service.price,
-      serviceDuration: slotDuration,
-      date: input.date,
-      timeSlot: input.timeSlot,
-      endTime,
-      notes: input.notes?.trim() || '',
-      status: 'pending',
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    const barberNotif: AppNotification = {
-      id: generateId('notif'),
-      recipientId: barber.userId,
-      recipientRole: 'barber',
-      title: 'New Booking Request',
-      message: `${appointment.customerName} requested ${service.name} (${appointment.id}) for ${input.date} at ${formatTime12Hour(input.timeSlot)}.`,
-      appointmentId: appointment.id,
-      isRead: false,
-      createdAt: now,
-    };
-
-    setState((prev) => ({
-      ...prev,
-      appointments: [appointment, ...prev.appointments],
-      notifications: [barberNotif, ...prev.notifications],
-    }));
-
-    showToast(`Booking ${appointment.id} confirmed (${service.price} QAR).`);
-    return { ok: true, appointment };
   };
 
-  const updateAppointmentStatus: SalonContextValue['updateAppointmentStatus'] = (
+  // --- Update Appointment Status (+ release slot on cancel/reject) ---
+  const updateAppointmentStatus: SalonContextValue['updateAppointmentStatus'] = async (
     appointmentId,
     nextStatus
   ) => {
-    if (!currentUser) return { ok: false, error: 'Sign in required.' };
-    const appt = state.appointments.find((a) => a.id === appointmentId);
+    if (!firebaseUser || !activeRole) {
+      return { ok: false, error: 'You must be signed in.' };
+    }
+    const appt = appointments.find((a) => a.id === appointmentId);
     if (!appt) return { ok: false, error: 'Appointment not found.' };
 
-    if (currentUser.role === 'customer') {
-      if (appt.customerId !== currentUser.id || nextStatus !== 'cancelled') {
-        return { ok: false, error: 'Customers can only cancel their own appointments.' };
-      }
-    } else if (currentUser.role === 'barber') {
-      if (appt.barberId !== currentUser.id) {
-        return { ok: false, error: 'You can only manage your own assigned appointments.' };
-      }
-    } else if (currentUser.role !== 'admin') {
-      return { ok: false, error: 'Unauthorized.' };
-    }
+    const slotId = appt.slotId || makeSlotId(appt.barberId, appt.date, appt.timeSlot);
+    const releaseSlot = nextStatus === 'cancelled' || nextStatus === 'rejected';
 
-    const now = new Date().toISOString();
-    const newNotifs: AppNotification[] = [];
-
-    if (nextStatus === 'approved') {
-      newNotifs.push({
-        id: generateId('notif'),
-        recipientId: appt.customerId,
-        recipientRole: 'customer',
-        title: 'Appointment Approved',
-        message: `${appt.barberName} approved your ${appt.serviceName} (${appt.id}) on ${appt.date} at ${formatTime12Hour(appt.timeSlot)}.`,
-        appointmentId: appt.id,
-        isRead: false,
-        createdAt: now,
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'appointments', appointmentId), {
+        status: nextStatus,
+        updatedAt: serverTimestamp(),
       });
-    } else if (nextStatus === 'rejected') {
-      newNotifs.push({
-        id: generateId('notif'),
-        recipientId: appt.customerId,
-        recipientRole: 'customer',
-        title: 'Appointment Rejected',
-        message: `${appt.barberName} could not accept ${appt.id} on ${appt.date} at ${formatTime12Hour(appt.timeSlot)}.`,
-        appointmentId: appt.id,
-        isRead: false,
-        createdAt: now,
-      });
-    } else if (nextStatus === 'cancelled') {
-      if (currentUser.role === 'customer') {
-        newNotifs.push({
-          id: generateId('notif'),
-          recipientId: appt.barberId,
-          recipientRole: 'barber',
-          title: 'Appointment Cancelled',
-          message: `${appt.customerName} cancelled ${appt.serviceName} (${appt.id}).`,
-          appointmentId: appt.id,
-          isRead: false,
-          createdAt: now,
-        });
-      } else {
-        newNotifs.push({
-          id: generateId('notif'),
-          recipientId: appt.customerId,
-          recipientRole: 'customer',
-          title: 'Appointment Cancelled',
-          message: `Your ${appt.serviceName} booking (${appt.id}) was cancelled.`,
-          appointmentId: appt.id,
-          isRead: false,
-          createdAt: now,
+      if (releaseSlot) {
+        batch.update(doc(db, 'booking_slots', slotId), {
+          active: false,
+          updatedAt: serverTimestamp(),
         });
       }
+      const recipientId = activeRole === 'customer' ? appt.barberId : appt.customerId;
+      const recipientRole: UserRole = activeRole === 'customer' ? 'barber' : 'customer';
+      const notifId = generateId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        senderId: firebaseUser.uid,
+        recipientId,
+        recipientRole,
+        title: `Appointment ${nextStatus.charAt(0).toUpperCase() + nextStatus.slice(1)}`,
+        message: `Booking ${appt.id} (${appt.serviceName} on ${appt.date} at ${formatTime12Hour(appt.timeSlot)}) is now ${nextStatus}.`.slice(
+          0,
+          500
+        ),
+        appointmentId: appt.id,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      showToast(`Appointment ${appt.id} updated to ${nextStatus}.`);
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointmentId}`);
     }
-
-    setState((prev) => ({
-      ...prev,
-      appointments: prev.appointments.map((a) =>
-        a.id === appointmentId ? { ...a, status: nextStatus, updatedAt: now } : a
-      ),
-      notifications: [...newNotifs, ...prev.notifications],
-    }));
-
-    showToast(`Appointment ${appt.id} updated to ${nextStatus}.`);
-    return { ok: true };
   };
 
-  const setBarberApproval: SalonContextValue['setBarberApproval'] = (
+  // --- Admin: Accept / Reject Barber ---
+  const setBarberApproval: SalonContextValue['setBarberApproval'] = async (
     barberId,
     status
   ) => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Admin privileges required.' };
+    if (!cloudAdminConnected || !firebaseUser) {
+      return {
+        ok: false,
+        error: `Sign in with Google as Admin (${ADMIN_EMAIL}) to approve barbers live.`,
+      };
     }
-    const targetBarber = state.barbers.find((b) => b.id === barberId);
-    const now = new Date().toISOString();
-    setState((prev) => ({
-      ...prev,
-      barbers: prev.barbers.map((b) =>
-        b.id === barberId
-          ? {
-              ...b,
-              approvalStatus: status,
-              isActive: status === 'approved' ? true : b.isActive,
-              updatedAt: now,
-            }
-          : b
-      ),
-      notifications: targetBarber
-        ? [
-            {
-              id: generateId('notif'),
-              recipientId: targetBarber.userId,
-              recipientRole: 'barber',
-              title:
-                status === 'approved'
-                  ? 'Account Approved — Now Live'
-                  : 'Account Request Rejected',
-              message:
-                status === 'approved'
-                  ? 'Admin accepted your barber account. Your profile is now visible to customers.'
-                  : 'Admin rejected your barber account request. Please update your details and contact the salon owner.',
-              isRead: false,
-              createdAt: now,
-            },
-            ...prev.notifications,
-          ]
-        : prev.notifications,
-    }));
-    showToast(
-      status === 'approved'
-        ? 'Barber accepted and now visible to customers.'
-        : 'Barber request rejected.'
-    );
-    return { ok: true };
+    try {
+      const batch = writeBatch(db);
+      batch.update(doc(db, 'barbers_public', barberId), {
+        approvalStatus: status,
+        isActive: status === 'approved',
+        updatedAt: serverTimestamp(),
+      });
+      batch.update(doc(db, 'barbers_private', barberId), {
+        approvalStatus: status,
+        updatedAt: serverTimestamp(),
+      });
+      const notifId = generateId('notif');
+      batch.set(doc(db, 'notifications', notifId), {
+        id: notifId,
+        senderId: firebaseUser.uid,
+        recipientId: barberId,
+        recipientRole: 'barber',
+        title:
+          status === 'approved'
+            ? 'Account Accepted — Now Live'
+            : 'Account Request Rejected',
+        message:
+          status === 'approved'
+            ? 'Admin accepted your barber account. Customers can now see and book you.'
+            : 'Admin rejected your barber account request. Please contact the salon owner.',
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+      await batch.commit();
+      showToast(
+        status === 'approved'
+          ? 'Barber accepted! Now visible live to all customers.'
+          : 'Barber request rejected.'
+      );
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `barbers_public/${barberId}`);
+    }
   };
 
-  const toggleBarberActive: SalonContextValue['toggleBarberActive'] = (barberId) => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Admin privileges required.' };
+  const toggleBarberActive: SalonContextValue['toggleBarberActive'] = async (barberId) => {
+    if (!cloudAdminConnected) {
+      return { ok: false, error: 'Admin Google Sign-In required.' };
     }
-    setState((prev) => ({
-      ...prev,
-      barbers: prev.barbers.map((b) =>
-        b.id === barberId
-          ? { ...b, isActive: !b.isActive, updatedAt: new Date().toISOString() }
-          : b
-      ),
-    }));
-    showToast('Barber visibility updated.');
-    return { ok: true };
+    const target = barbers.find((b) => b.id === barberId);
+    if (!target) return { ok: false, error: 'Barber not found.' };
+    try {
+      await updateDoc(doc(db, 'barbers_public', barberId), {
+        isActive: !target.isActive,
+        updatedAt: serverTimestamp(),
+      });
+      showToast('Barber visibility updated live.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `barbers_public/${barberId}`);
+    }
   };
 
-  const addService: SalonContextValue['addService'] = (serviceData) => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Admin privileges required.' };
+  // --- Admin Services CRUD ---
+  const addService: SalonContextValue['addService'] = async (serviceData) => {
+    if (!cloudAdminConnected) {
+      return { ok: false, error: 'Admin Google Sign-In required.' };
     }
-    const now = new Date().toISOString();
-    const newService: SalonService = {
-      ...serviceData,
-      id: generateId('svc'),
-      createdAt: now,
-      updatedAt: now,
-    };
-    setState((prev) => ({ ...prev, services: [...prev.services, newService] }));
-    showToast(`Service "${newService.name}" added (${newService.price} QAR).`);
-    return { ok: true };
+    const id = generateId('svc');
+    try {
+      await setDoc(
+        doc(db, 'services', id),
+        stripUndefined({
+          id,
+          name: serviceData.name.trim().slice(0, 100),
+          description: serviceData.description.trim().slice(0, 600),
+          price: Math.min(100000, Math.max(0, Number(serviceData.price) || 0)),
+          durationMinutes: Math.min(480, Math.max(5, Number(serviceData.durationMinutes) || 30)),
+          imageUrl: isValidAvatarStr(serviceData.imageUrl),
+          category: (serviceData.category.trim() || 'Hair').slice(0, 50),
+          isActive: serviceData.isActive !== false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      showToast(`Service "${serviceData.name}" added (${serviceData.price} QAR).`);
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `services/${id}`);
+    }
   };
 
-  const updateService: SalonContextValue['updateService'] = (id, updates) => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Admin privileges required.' };
+  const updateService: SalonContextValue['updateService'] = async (id, updates) => {
+    if (!cloudAdminConnected) {
+      return { ok: false, error: 'Admin Google Sign-In required.' };
     }
-    setState((prev) => ({
-      ...prev,
-      services: prev.services.map((s) =>
-        s.id === id ? { ...s, ...updates, updatedAt: new Date().toISOString() } : s
-      ),
-    }));
-    showToast('Service updated.');
-    return { ok: true };
+    try {
+      await updateDoc(
+        doc(db, 'services', id),
+        stripUndefined({
+          name: updates.name?.trim().slice(0, 100),
+          description: updates.description?.trim().slice(0, 600),
+          price: updates.price !== undefined ? Math.max(0, Number(updates.price)) : undefined,
+          durationMinutes:
+            updates.durationMinutes !== undefined
+              ? Math.max(5, Number(updates.durationMinutes))
+              : undefined,
+          category: updates.category?.trim().slice(0, 50),
+          isActive: updates.isActive,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      showToast('Service updated live.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `services/${id}`);
+    }
   };
 
-  const deleteService: SalonContextValue['deleteService'] = (id) => {
-    if (!currentUser || currentUser.role !== 'admin') {
-      return { ok: false, error: 'Admin privileges required.' };
+  const deleteService: SalonContextValue['deleteService'] = async (id) => {
+    if (!cloudAdminConnected) {
+      return { ok: false, error: 'Admin Google Sign-In required.' };
     }
-    setState((prev) => ({
-      ...prev,
-      services: prev.services.filter((s) => s.id !== id),
-    }));
-    showToast('Service removed.');
-    return { ok: true };
+    try {
+      await deleteDoc(doc(db, 'services', id));
+      showToast('Service removed.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `services/${id}`);
+    }
+  };
+
+  const seedStarterServices = async (): Promise<ActionResult> => {
+    if (!cloudAdminConnected) {
+      return { ok: false, error: 'Admin Google Sign-In required.' };
+    }
+    try {
+      const batch = writeBatch(db);
+      INITIAL_SERVICES.slice(0, 6).forEach((svc) => {
+        batch.set(
+          doc(db, 'services', svc.id),
+          stripUndefined({
+            id: svc.id,
+            name: svc.name,
+            description: svc.description,
+            price: svc.price,
+            durationMinutes: svc.durationMinutes,
+            imageUrl: svc.imageUrl,
+            category: svc.category,
+            isActive: true,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          })
+        );
+      });
+      await batch.commit();
+      showToast('Starter salon services (QAR) saved to cloud database.');
+      return { ok: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'services');
+    }
   };
 
   const markNotificationRead = (id: string) => {
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) =>
-        n.id === id ? { ...n, isRead: true } : n
-      ),
-    }));
+    if (!firebaseUser) return;
+    void updateDoc(doc(db, 'notifications', id), { isRead: true }).catch((err) =>
+      console.error('Mark read failed:', err)
+    );
   };
 
   const markAllNotificationsRead = () => {
-    if (!currentUser) return;
-    setState((prev) => ({
-      ...prev,
-      notifications: prev.notifications.map((n) =>
-        n.recipientId === currentUser.id ? { ...n, isRead: true } : n
-      ),
-    }));
+    if (!firebaseUser) return;
+    const unread = notifications.filter((n) => !n.isRead);
+    if (unread.length === 0) return;
+    const batch = writeBatch(db);
+    unread.forEach((n) => {
+      batch.update(doc(db, 'notifications', n.id), { isRead: true });
+    });
+    void batch.commit().catch((err) => console.error('Mark all read failed:', err));
   };
 
-  const submitContactMessage = (
+  const submitContactMessage = async (
     input: Omit<ContactMessage, 'id' | 'createdAt'>
   ) => {
-    const newMsg: ContactMessage = {
-      ...input,
-      id: generateId('msg'),
-      createdAt: new Date().toISOString(),
-    };
-    setState((prev) => ({
-      ...prev,
-      contactMessages: [newMsg, ...prev.contactMessages],
-    }));
-    showToast('Message received by STYLE ZONE SALOON Admin.');
+    const id = generateId('msg');
+    try {
+      await setDoc(doc(db, 'contact_messages', id), {
+        id,
+        name: input.name.trim().slice(0, 100),
+        email: input.email.trim().slice(0, 160),
+        phone: input.phone.trim().slice(0, 40),
+        subject: (input.subject.trim() || 'General inquiry').slice(0, 120),
+        message: input.message.trim().slice(0, 1000),
+        createdAt: serverTimestamp(),
+      });
+      showToast('Message sent live to STYLE ZONE SALOON Admin.');
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `contact_messages/${id}`);
+    }
   };
 
-  const resetDemoData = () => {
-    localStorage.removeItem(STORAGE_KEY);
-    setState(getDefaultState());
-    setRoute('home');
-    showToast('Demo data restored.');
-  };
+  const usersList = useMemo<UserAccount[]>(
+    () => (currentUser ? [currentUser] : []),
+    [currentUser]
+  );
 
   const value: SalonContextValue = {
     route,
@@ -1179,30 +1984,32 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     preselectedServiceId,
     setPreselectedServiceId,
     jumpToBooking,
-    users: state.users,
-    barbers: state.barbers,
-    customers: state.customers,
-    schedules: state.schedules,
-    services: state.services,
-    appointments: state.appointments,
-    notifications: state.notifications,
-    contactMessages: state.contactMessages,
+    authReady,
+    cloudAdminConnected,
+    users: usersList,
+    barbers,
+    customers,
+    schedules,
+    services: effectiveServices,
+    appointments,
+    bookedSlots,
+    notifications,
+    contactMessages,
     currentUser,
     currentBarber,
     currentCustomer,
-    googleUser,
+    googleUser: firebaseUser,
     sheetsConnected: Boolean(sheetsAccessToken),
-    spreadsheetId: state.spreadsheetId,
-    spreadsheetTitle: state.spreadsheetTitle,
-    spreadsheetUrl: state.spreadsheetUrl,
-    lastSyncedAt: state.lastSyncedAt,
+    spreadsheetId,
+    spreadsheetTitle,
+    spreadsheetUrl,
+    lastSyncedAt,
     connectGoogleSheetsAuth,
     createAndLinkSpreadsheet,
     linkExistingSpreadsheet,
     syncNowToGoogleSheets,
-    loginCustomer,
-    registerCustomer,
-    loginBarber,
+    loginCustomerWithGoogle,
+    loginBarberWithGoogle,
     loginAdminPassword,
     loginAdminWithGoogle,
     logout,
@@ -1216,10 +2023,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     addService,
     updateService,
     deleteService,
+    seedStarterServices,
     markNotificationRead,
     markAllNotificationsRead,
     submitContactMessage,
-    resetDemoData,
     toast,
     showToast,
     clearToast,

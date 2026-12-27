@@ -1,0 +1,307 @@
+{
+  "entities": {
+    "AdminRegistry": {
+      "title": "Admin Registry",
+      "description": "Trusted list of admin user IDs.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "maxLength": 160 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "BarberPublic": {
+      "title": "Barber Public Profile",
+      "description": "Customer-visible barber profile without private verification PII (no QID, DOB, nationality, or email).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "rateQar": { "type": "number" },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "portfolioImages": { "type": "array", "description": "Up to 6 compressed work sample images or URLs." },
+        "bio": { "type": "string", "maxLength": 1000 },
+        "yearsExperience": { "type": "number" },
+        "skills": { "type": "array", "description": "Up to 15 skill strings." },
+        "position": { "type": "string", "maxLength": 80 },
+        "workingDays": { "type": "array", "description": "Up to 7 day keys." },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "profileCompleted": { "type": "boolean" },
+        "isActive": { "type": "boolean" },
+        "rating": { "type": "number" },
+        "reviewCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "fullName",
+        "phone",
+        "gender",
+        "rateQar",
+        "portfolioImages",
+        "bio",
+        "yearsExperience",
+        "skills",
+        "position",
+        "workingDays",
+        "approvalStatus",
+        "profileCompleted",
+        "isActive",
+        "rating",
+        "reviewCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BarberPrivate": {
+      "title": "Barber Private Verification",
+      "description": "Strictly private barber PII visible only to the barber and verified Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "qid": { "type": "string", "maxLength": 40 },
+        "dateOfBirth": { "type": "string", "maxLength": 20 },
+        "nationality": { "type": "string", "maxLength": 80 },
+        "rateQar": { "type": "number" },
+        "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "profileCompleted": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "userId",
+        "fullName",
+        "email",
+        "phone",
+        "gender",
+        "qid",
+        "dateOfBirth",
+        "nationality",
+        "rateQar",
+        "approvalStatus",
+        "profileCompleted",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Customer": {
+      "title": "Customer Profile",
+      "description": "Private customer profile visible only to the customer and Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "gender": { "type": "string", "enum": ["Male", "Female", "Other"] },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "fullName", "email", "phone", "gender", "createdAt", "updatedAt"]
+    },
+    "Schedule": {
+      "title": "Barber Schedule",
+      "description": "Publicly readable working hours and break times for a barber.",
+      "type": "object",
+      "properties": {
+        "barberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotDurationMinutes": { "type": "number", "enum": [30, 45, 60] },
+        "bufferMinutes": { "type": "number", "enum": [0, 5, 10, 15] },
+        "emailNotifications": { "type": "boolean" },
+        "days": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["barberId", "slotDurationMinutes", "bufferMinutes", "emailNotifications", "days", "updatedAt"]
+    },
+    "Service": {
+      "title": "Salon Service",
+      "description": "Salon grooming service priced in QAR.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "description": { "type": "string", "maxLength": 600 },
+        "price": { "type": "number" },
+        "durationMinutes": { "type": "number" },
+        "imageUrl": { "type": "string", "maxLength": 200000 },
+        "category": { "type": "string", "maxLength": 50 },
+        "isActive": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "description", "price", "durationMinutes", "category", "isActive", "createdAt", "updatedAt"]
+    },
+    "Appointment": {
+      "title": "Appointment",
+      "description": "Customer booking with a barber.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "customerEmail": { "type": "string", "maxLength": 160 },
+        "customerPhone": { "type": "string", "maxLength": 40 },
+        "barberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberName": { "type": "string", "maxLength": 100 },
+        "barberRateQar": { "type": "number" },
+        "serviceId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serviceName": { "type": "string", "maxLength": 100 },
+        "servicePrice": { "type": "number" },
+        "serviceDuration": { "type": "number" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timeSlot": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "notes": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "completed", "cancelled"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "id",
+        "slotId",
+        "customerId",
+        "customerName",
+        "customerEmail",
+        "customerPhone",
+        "barberId",
+        "barberName",
+        "barberRateQar",
+        "serviceId",
+        "serviceName",
+        "servicePrice",
+        "serviceDuration",
+        "date",
+        "timeSlot",
+        "endTime",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BookingSlot": {
+      "title": "Booking Slot Lock",
+      "description": "PII-free atomic slot reservation lock preventing double bookings.",
+      "type": "object",
+      "properties": {
+        "slotId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberOwnerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "timeSlot": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["slotId", "barberId", "barberOwnerId", "ownerId", "appointmentId", "date", "timeSlot", "active", "createdAt", "updatedAt"]
+    },
+    "Notification": {
+      "title": "App Notification",
+      "description": "In-app notification for Admin, Barber, or Customer.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "senderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipientRole": { "type": "string", "enum": ["customer", "barber", "admin"] },
+        "title": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "maxLength": 500 },
+        "appointmentId": { "type": "string", "maxLength": 128 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "senderId", "recipientId", "recipientRole", "title", "message", "isRead", "createdAt"]
+    },
+    "ContactMessage": {
+      "title": "Contact Message",
+      "description": "Visitor inquiry readable only by Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "email": { "type": "string", "minLength": 3, "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "subject": { "type": "string", "maxLength": 120 },
+        "message": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "email", "phone", "subject", "message", "createdAt"]
+    },
+    "SalonSettings": {
+      "title": "Salon Settings",
+      "description": "Admin-only Google Sheets link metadata.",
+      "type": "object",
+      "properties": {
+        "spreadsheetId": { "type": "string", "maxLength": 160 },
+        "spreadsheetTitle": { "type": "string", "maxLength": 160 },
+        "spreadsheetUrl": { "type": "string", "maxLength": 300 },
+        "lastSyncedAt": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["updatedAt"]
+    }
+  },
+  "firestore": {
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRegistry" },
+      "description": "Trusted admin UID registry."
+    },
+    "/barbers_public/{barberId}": {
+      "schema": { "$ref": "#/entities/BarberPublic" },
+      "description": "Public barber profiles (approved visible to all; pending/rejected only to owner and Admin)."
+    },
+    "/barbers_private/{barberId}": {
+      "schema": { "$ref": "#/entities/BarberPrivate" },
+      "description": "Private barber verification PII (QID, DOB, nationality, email) restricted to owner and Admin."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/Customer" },
+      "description": "Customer profiles restricted to owner and Admin."
+    },
+    "/schedules/{barberId}": {
+      "schema": { "$ref": "#/entities/Schedule" },
+      "description": "Barber availability schedules."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/Service" },
+      "description": "Salon services priced in QAR."
+    },
+    "/appointments/{appointmentId}": {
+      "schema": { "$ref": "#/entities/Appointment" },
+      "description": "Customer appointments visible to the customer, assigned barber, and Admin."
+    },
+    "/booking_slots/{slotId}": {
+      "schema": { "$ref": "#/entities/BookingSlot" },
+      "description": "PII-free atomic double-booking lock documents."
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications scoped to recipient."
+    },
+    "/contact_messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ContactMessage" },
+      "description": "Contact form submissions readable only by Admin."
+    },
+    "/settings/{docId}": {
+      "schema": { "$ref": "#/entities/SalonSettings" },
+      "description": "Admin-only salon settings such as Google Sheets link metadata."
+    }
+  }
+}

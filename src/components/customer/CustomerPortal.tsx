@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useSalon } from '../../context/SalonContext';
 import { Gender } from '../../types/salon';
+import { compressImageFile } from '../../utils/image';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
@@ -130,14 +131,15 @@ export const CustomerPortal: React.FC = () => {
     setActiveTab('book');
   };
 
-  const handleAvatarUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleAvatarUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') setAvatarUrl(reader.result);
-    };
-    reader.readAsDataURL(file);
+    try {
+      const compressed = await compressImageFile(file, 420, 0.65);
+      setAvatarUrl(compressed);
+    } catch {
+      // ignore invalid image
+    }
   };
 
   const titles: Record<CustomerTab, { title: string; sub: string }> = {

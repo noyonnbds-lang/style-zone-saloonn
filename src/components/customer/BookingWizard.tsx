@@ -45,7 +45,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     barbers,
     schedules,
     services,
-    appointments,
+    bookedSlots,
     currentCustomer,
     currentUser,
     bookAppointment,
@@ -58,6 +58,33 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const activeServices = useMemo(
     () => services.filter((s) => s.isActive),
     [services]
+  );
+
+  // Convert PII-free live booking_slots into slot-check records for getAvailableSlots
+  const liveSlotLocks = useMemo<Appointment[]>(
+    () =>
+      bookedSlots
+        .filter((s) => s.active)
+        .map((s) => ({
+          id: s.appointmentId,
+          customerId: s.ownerId,
+          customerName: '',
+          customerEmail: '',
+          customerPhone: '',
+          barberId: s.barberId,
+          barberName: '',
+          serviceId: '',
+          serviceName: '',
+          servicePrice: 0,
+          serviceDuration: 30,
+          date: s.date,
+          timeSlot: s.timeSlot,
+          endTime: s.timeSlot,
+          status: 'approved',
+          createdAt: '',
+          updatedAt: '',
+        })),
+    [bookedSlots]
   );
 
   const [step, setStep] = useState<number>(initialBarberId ? 2 : 1);
@@ -77,16 +104,30 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   );
   const [notes, setNotes] = useState<string>('');
   const [error, setError] = useState<string>('');
+  const [submitting, setSubmitting] = useState<boolean>(false);
   const [confirmedAppointment, setConfirmedAppointment] = useState<Appointment | null>(null);
 
   useEffect(() => {
     if (initialBarberId && approvedBarbers.some((b) => b.id === initialBarberId)) {
       setSelectedBarberId(initialBarberId);
+    } else if (!selectedBarberId && approvedBarbers[0]) {
+      setSelectedBarberId(approvedBarbers[0].id);
     }
     if (initialServiceId && activeServices.some((s) => s.id === initialServiceId)) {
       setSelectedServiceId(initialServiceId);
+    } else if (!selectedServiceId && activeServices[0]) {
+      setSelectedServiceId(activeServices[0].id);
     }
-  }, [initialBarberId, initialServiceId, approvedBarbers, activeServices]);
+  }, [initialBarberId, initialServiceId, approvedBarbers, activeServices, selectedBarberId, selectedServiceId]);
+
+  useEffect(() => {
+    if (!customerName && (currentCustomer?.fullName || currentUser?.fullName)) {
+      setCustomerName(currentCustomer?.fullName || currentUser?.fullName || '');
+    }
+    if (!customerPhone && (currentCustomer?.phone || currentUser?.phone)) {
+      setCustomerPhone(currentCustomer?.phone || currentUser?.phone || '');
+    }
+  }, [currentCustomer, currentUser, customerName, customerPhone]);
 
   const selectedBarber = approvedBarbers.find((b) => b.id === selectedBarberId);
   const selectedService = activeServices.find((s) => s.id === selectedServiceId);
@@ -94,8 +135,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
   const availableSlots = useMemo(() => {
     if (!barberSchedule || !selectedDate) return [];
-    return getAvailableSlots(barberSchedule, selectedDate, appointments);
-  }, [barberSchedule, selectedDate, appointments]);
+    return getAvailableSlots(barberSchedule, selectedDate, liveSlotLocks);
+  }, [barberSchedule, selectedDate, liveSlotLocks]);
 
   // Clear stale slot selection if schedule or date changes
   useEffect(() => {
@@ -114,7 +155,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const dayKey = getDayKeyFromISO(iso);
       const daySched = barberSchedule?.days[dayKey];
       const count = barberSchedule
-        ? getAvailableSlots(barberSchedule, iso, appointments).length
+        ? getAvailableSlots(barberSchedule, iso, liveSlotLocks).length
         : 0;
       const [, m, d] = iso.split('-');
       const weekdayShort = new Date(Number(iso.slice(0, 4)), Number(m) - 1, Number(d)).toLocaleDateString(
@@ -129,9 +170,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         slotCount: count,
       };
     });
-  }, [barberSchedule, appointments]);
+  }, [barberSchedule, liveSlotLocks]);
 
-  const handleConfirmBooking = () => {
+  const handleConfirmBooking = async () => {
+    if (submitting) return;
     setError('');
     if (!selectedBarberId || !selectedServiceId || !selectedDate || !selectedTimeSlot) {
       setError('Please complete all steps before confirming.');
@@ -141,7 +183,8 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       setError('Please provide your full name and phone number.');
       return;
     }
-    const res = bookAppointment({
+    setSubmitting(true);
+    const res = await bookAppointment({
       barberId: selectedBarberId,
       serviceId: selectedServiceId,
       date: selectedDate,
@@ -150,6 +193,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       customerPhone,
       notes,
     });
+    setSubmitting(false);
     if (!res.ok) {
       setError(res.error || 'Unable to confirm booking.');
       return;
@@ -619,10 +663,11 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
 
               <button
                 type="button"
-                onClick={handleConfirmBooking}
-                className="w-full bg-[#B8924A] px-6 py-3.5 text-sm font-semibold text-[#0D0D0F] transition-colors hover:bg-[#0D0D0F] hover:text-white"
+                disabled={submitting}
+                onClick={() => void handleConfirmBooking()}
+                className="w-full bg-[#B8924A] px-6 py-3.5 text-sm font-semibold text-[#0D0D0F] transition-colors hover:bg-[#0D0D0F] hover:text-white disabled:opacity-60"
               >
-                Confirm Appointment Request
+                {submitting ? 'Confirming Appointment...' : 'Confirm Appointment Request'}
               </button>
             </div>
           )}

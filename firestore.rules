@@ -1,0 +1,623 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Shared Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'noyon.nbds@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidGender(g) {
+      return g is string && (g == 'Male' || g == 'Female' || g == 'Other');
+    }
+
+    function isValidApprovalStatus(s) {
+      return s is string && (s == 'pending' || s == 'approved' || s == 'rejected');
+    }
+
+    function isValidAppointmentStatus(s) {
+      return s is string && (
+        s == 'pending' || s == 'approved' || s == 'rejected' || s == 'completed' || s == 'cancelled'
+      );
+    }
+
+    function isTerminalAppointmentStatus(s) {
+      return s == 'completed' || s == 'rejected' || s == 'cancelled';
+    }
+
+    function isValidDateStr(d) {
+      return d is string && d.size() == 10 && d.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isValidTimeStr(t) {
+      return t is string && t.size() == 5 && t.matches('^\\d{2}:\\d{2}$');
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidBarberPublic(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'fullName', 'phone', 'gender', 'rateQar',
+          'portfolioImages', 'bio', 'yearsExperience', 'skills', 'position',
+          'workingDays', 'approvalStatus', 'profileCompleted', 'isActive',
+          'rating', 'reviewCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'fullName', 'phone', 'gender', 'rateQar',
+          'avatarUrl', 'portfolioImages', 'bio', 'yearsExperience', 'skills',
+          'position', 'workingDays', 'approvalStatus', 'profileCompleted',
+          'isActive', 'rating', 'reviewCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.phone is string && data.phone.size() <= 40
+        && isValidGender(data.gender)
+        && data.rateQar is number && data.rateQar >= 0 && data.rateQar <= 100000
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000))
+        && isValidStringList(data.portfolioImages, 6)
+        && data.bio is string && data.bio.size() <= 1000
+        && data.yearsExperience is number && data.yearsExperience >= 0 && data.yearsExperience <= 80
+        && isValidStringList(data.skills, 15)
+        && data.position is string && data.position.size() <= 80
+        && isValidStringList(data.workingDays, 7)
+        && isValidApprovalStatus(data.approvalStatus)
+        && data.profileCompleted is bool
+        && data.isActive is bool
+        && data.rating is number && data.rating >= 0 && data.rating <= 5
+        && data.reviewCount is number && data.reviewCount >= 0 && data.reviewCount <= 1000000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBarberPrivate(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'fullName', 'email', 'phone', 'gender',
+          'qid', 'dateOfBirth', 'nationality', 'rateQar',
+          'approvalStatus', 'profileCompleted', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'fullName', 'email', 'phone', 'gender',
+          'qid', 'dateOfBirth', 'nationality', 'rateQar',
+          'approvalStatus', 'profileCompleted', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 40
+        && isValidGender(data.gender)
+        && data.qid is string && data.qid.size() <= 40
+        && data.dateOfBirth is string && data.dateOfBirth.size() <= 20
+        && data.nationality is string && data.nationality.size() <= 80
+        && data.rateQar is number && data.rateQar >= 0 && data.rateQar <= 100000
+        && isValidApprovalStatus(data.approvalStatus)
+        && data.profileCompleted is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCustomer(data) {
+      return data.keys().hasAll([
+          'id', 'userId', 'fullName', 'email', 'phone', 'gender', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'fullName', 'email', 'phone', 'gender', 'avatarUrl', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.userId)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 100
+        && data.email is string && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 40
+        && isValidGender(data.gender)
+        && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 200000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSchedule(data) {
+      return data.keys().hasAll([
+          'barberId', 'slotDurationMinutes', 'bufferMinutes', 'emailNotifications', 'days', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'barberId', 'slotDurationMinutes', 'bufferMinutes', 'emailNotifications', 'days', 'updatedAt'
+        ])
+        && isValidId(data.barberId)
+        && data.slotDurationMinutes is number && (data.slotDurationMinutes == 30 || data.slotDurationMinutes == 45 || data.slotDurationMinutes == 60)
+        && data.bufferMinutes is number && (data.bufferMinutes == 0 || data.bufferMinutes == 5 || data.bufferMinutes == 10 || data.bufferMinutes == 15)
+        && data.emailNotifications is bool
+        && data.days is map && data.days.size() <= 7
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidService(data) {
+      return data.keys().hasAll([
+          'id', 'name', 'description', 'price', 'durationMinutes', 'category', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'description', 'price', 'durationMinutes', 'imageUrl', 'category', 'isActive', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.description is string && data.description.size() <= 600
+        && data.price is number && data.price >= 0 && data.price <= 100000
+        && data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 480
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 200000))
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 50
+        && data.isActive is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll([
+          'id', 'slotId', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+          'barberId', 'barberName', 'barberRateQar', 'serviceId', 'serviceName',
+          'servicePrice', 'serviceDuration', 'date', 'timeSlot', 'endTime', 'notes',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'slotId', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+          'barberId', 'barberName', 'barberRateQar', 'serviceId', 'serviceName',
+          'servicePrice', 'serviceDuration', 'date', 'timeSlot', 'endTime', 'notes',
+          'status', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.slotId)
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.customerEmail is string && data.customerEmail.size() <= 160
+        && data.customerPhone is string && data.customerPhone.size() <= 40
+        && isValidId(data.barberId)
+        && data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 100
+        && data.barberRateQar is number && data.barberRateQar >= 0 && data.barberRateQar <= 100000
+        && isValidId(data.serviceId)
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 100
+        && data.servicePrice is number && data.servicePrice >= 0 && data.servicePrice <= 100000
+        && data.serviceDuration is number && data.serviceDuration >= 5 && data.serviceDuration <= 480
+        && isValidDateStr(data.date)
+        && isValidTimeStr(data.timeSlot)
+        && isValidTimeStr(data.endTime)
+        && data.notes is string && data.notes.size() <= 500
+        && isValidAppointmentStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBookingSlot(data) {
+      return data.keys().hasAll([
+          'slotId', 'barberId', 'barberOwnerId', 'ownerId', 'appointmentId',
+          'date', 'timeSlot', 'active', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'slotId', 'barberId', 'barberOwnerId', 'ownerId', 'appointmentId',
+          'date', 'timeSlot', 'active', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.slotId)
+        && isValidId(data.barberId)
+        && isValidId(data.barberOwnerId)
+        && isValidId(data.ownerId)
+        && isValidId(data.appointmentId)
+        && isValidDateStr(data.date)
+        && isValidTimeStr(data.timeSlot)
+        && data.active is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data) {
+      return data.keys().hasAll([
+          'id', 'senderId', 'recipientId', 'recipientRole', 'title', 'message', 'isRead', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'senderId', 'recipientId', 'recipientRole', 'title', 'message', 'appointmentId', 'isRead', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.senderId)
+        && isValidId(data.recipientId)
+        && data.recipientRole is string && (data.recipientRole == 'customer' || data.recipientRole == 'barber' || data.recipientRole == 'admin')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
+        && (!('appointmentId' in data) || (data.appointmentId is string && data.appointmentId.size() <= 128))
+        && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContactMessage(data) {
+      return data.keys().hasAll(['id', 'name', 'email', 'phone', 'subject', 'message', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'email', 'phone', 'subject', 'message', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.phone is string && data.phone.size() <= 40
+        && data.subject is string && data.subject.size() <= 120
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data.keys().hasAll(['updatedAt'])
+        && data.keys().hasOnly(['spreadsheetId', 'spreadsheetTitle', 'spreadsheetUrl', 'lastSyncedAt', 'updatedAt'])
+        && (!('spreadsheetId' in data) || (data.spreadsheetId is string && data.spreadsheetId.size() <= 160))
+        && (!('spreadsheetTitle' in data) || (data.spreadsheetTitle is string && data.spreadsheetTitle.size() <= 160))
+        && (!('spreadsheetUrl' in data) || (data.spreadsheetUrl is string && data.spreadsheetUrl.size() <= 300))
+        && (!('lastSyncedAt' in data) || (data.lastSyncedAt is string && data.lastSyncedAt.size() <= 40))
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    match /admins/{uid} {
+      allow get: if isValidId(uid) && isAdmin();
+      allow list: if isAdmin();
+      allow create, update, delete: if false;
+    }
+
+    match /barbers_public/{barberId} {
+      allow get: if isValidId(barberId) && (
+        existing().approvalStatus == 'approved' ||
+        isOwner(barberId) ||
+        isAdmin()
+      );
+      allow list: if existing().approvalStatus == 'approved'
+        || isAdmin()
+        || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(barberId)
+        && isValidBarberPublic(incoming())
+        && incoming().id == barberId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (barberId == request.auth.uid && incoming().approvalStatus == 'pending')
+        );
+
+      allow update: if isValidId(barberId)
+        && isValidBarberPublic(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            isOwner(barberId)
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().rating == existing().rating
+            && incoming().reviewCount == existing().reviewCount
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'gender', 'rateQar', 'avatarUrl', 'portfolioImages',
+              'bio', 'yearsExperience', 'skills', 'position', 'workingDays',
+              'profileCompleted', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(barberId) && isAdmin();
+    }
+
+    match /barbers_private/{barberId} {
+      // STRICT PII ISOLATION: Only the barber themselves or verified Admin
+      allow get: if isValidId(barberId) && (isOwner(barberId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(barberId)
+        && isValidBarberPrivate(incoming())
+        && incoming().id == barberId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (barberId == request.auth.uid && incoming().approvalStatus == 'pending')
+        );
+
+      allow update: if isValidId(barberId)
+        && isValidBarberPrivate(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            isOwner(barberId)
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'gender', 'qid', 'dateOfBirth', 'nationality',
+              'rateQar', 'profileCompleted', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(barberId) && isAdmin();
+    }
+
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId) && (isOwner(customerId) || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().id == customerId
+        && incoming().userId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (isOwner(customerId) || isAdmin());
+
+      allow update: if isValidId(customerId)
+        && isValidCustomer(incoming())
+        && incoming().id == existing().id
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            isOwner(customerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName', 'phone', 'gender', 'avatarUrl', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(customerId) && isAdmin();
+    }
+
+    match /schedules/{barberId} {
+      allow get: if isValidId(barberId);
+      allow list: if true;
+
+      allow create: if isVerified()
+        && isValidId(barberId)
+        && isValidSchedule(incoming())
+        && incoming().barberId == barberId
+        && incoming().updatedAt == request.time
+        && (isOwner(barberId) || isAdmin());
+
+      allow update: if isValidId(barberId)
+        && isValidSchedule(incoming())
+        && incoming().barberId == existing().barberId
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            isOwner(barberId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'slotDurationMinutes', 'bufferMinutes', 'emailNotifications', 'days', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isValidId(barberId) && isAdmin();
+    }
+
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+
+      allow create: if isAdmin()
+        && isValidId(serviceId)
+        && isValidService(incoming())
+        && incoming().id == serviceId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isAdmin()
+        && isValidId(serviceId)
+        && isValidService(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(serviceId) && isAdmin();
+    }
+
+    match /appointments/{appointmentId} {
+      allow get: if isValidId(appointmentId) && isSignedIn() && (
+        isAdmin() ||
+        existing().customerId == request.auth.uid ||
+        existing().barberId == request.auth.uid
+      );
+      allow list: if isAdmin() || (
+        isSignedIn() && (
+          existing().customerId == request.auth.uid ||
+          existing().barberId == request.auth.uid
+        )
+      );
+
+      allow create: if isVerified()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().id == appointmentId
+        && incoming().customerId == request.auth.uid
+        && incoming().status == 'pending'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/barbers_public/$(incoming().barberId))
+        && get(/databases/$(database)/documents/barbers_public/$(incoming().barberId)).data.approvalStatus == 'approved'
+        && existsAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId))
+        && getAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId)).data.appointmentId == appointmentId
+        && getAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId)).data.active == true;
+
+      allow update: if isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().id == existing().id
+        && incoming().slotId == existing().slotId
+        && incoming().customerId == existing().customerId
+        && incoming().barberId == existing().barberId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            !isTerminalAppointmentStatus(existing().status) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+            (
+              (existing().customerId == request.auth.uid && incoming().status == 'cancelled') ||
+              (existing().barberId == request.auth.uid && (
+                incoming().status == 'approved' ||
+                incoming().status == 'rejected' ||
+                incoming().status == 'completed' ||
+                incoming().status == 'cancelled'
+              ))
+            )
+          )
+        );
+
+      allow delete: if isValidId(appointmentId) && isAdmin();
+    }
+
+    match /booking_slots/{slotId} {
+      allow get: if isValidId(slotId);
+      allow list: if existing().active == true
+        || isAdmin()
+        || (isSignedIn() && (
+          existing().ownerId == request.auth.uid ||
+          existing().barberOwnerId == request.auth.uid
+        ));
+
+      allow create: if isVerified()
+        && isValidId(slotId)
+        && isValidBookingSlot(incoming())
+        && incoming().slotId == slotId
+        && incoming().ownerId == request.auth.uid
+        && incoming().active == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId));
+
+      allow update: if isValidId(slotId)
+        && isValidBookingSlot(incoming())
+        && incoming().slotId == existing().slotId
+        && incoming().barberId == existing().barberId
+        && incoming().barberOwnerId == existing().barberOwnerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && isVerified()
+        && (
+          isAdmin() ||
+          (
+            incoming().ownerId == existing().ownerId
+            && incoming().appointmentId == existing().appointmentId
+            && (existing().ownerId == request.auth.uid || existing().barberOwnerId == request.auth.uid)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['active', 'updatedAt'])
+          ) ||
+          (
+            existing().active == false
+            && incoming().active == true
+            && incoming().ownerId == request.auth.uid
+            && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'appointmentId', 'active', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isValidId(slotId) && isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && isSignedIn() && (
+        (isAdmin() && existing().recipientRole == 'admin') ||
+        existing().recipientId == request.auth.uid
+      );
+      allow list: if (isAdmin() && existing().recipientRole == 'admin')
+        || (isSignedIn() && existing().recipientId == request.auth.uid);
+
+      allow create: if isVerified()
+        && isValidId(notifId)
+        && isValidNotification(incoming())
+        && incoming().id == notifId
+        && incoming().senderId == request.auth.uid
+        && incoming().isRead == false
+        && incoming().createdAt == request.time;
+
+      allow update: if isValidId(notifId)
+        && isValidNotification(incoming())
+        && incoming().id == existing().id
+        && incoming().senderId == existing().senderId
+        && incoming().recipientId == existing().recipientId
+        && incoming().recipientRole == existing().recipientRole
+        && incoming().createdAt == existing().createdAt
+        && isVerified()
+        && (
+          (isAdmin() && existing().recipientRole == 'admin') ||
+          existing().recipientId == request.auth.uid
+        )
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
+
+      allow delete: if isValidId(notifId) && (
+        isAdmin() ||
+        (isSignedIn() && existing().recipientId == request.auth.uid)
+      );
+    }
+
+    match /contact_messages/{messageId} {
+      allow get: if isValidId(messageId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(messageId)
+        && isValidContactMessage(incoming())
+        && incoming().id == messageId
+        && incoming().createdAt == request.time;
+
+      allow update, delete: if isValidId(messageId) && isAdmin();
+    }
+
+    match /settings/{docId} {
+      allow get: if isValidId(docId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create, update: if isAdmin()
+        && isValidId(docId)
+        && isValidSettings(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow delete: if isValidId(docId) && isAdmin();
+    }
+  }
+}

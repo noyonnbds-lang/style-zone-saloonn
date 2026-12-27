@@ -10,14 +10,12 @@ export const AuthModal: React.FC = () => {
     authModal,
     closeAuthModal,
     openAuthModal,
-    loginCustomer,
-    registerCustomer,
-    loginBarber,
+    loginCustomerWithGoogle,
+    loginBarberWithGoogle,
     loginAdminPassword,
     loginAdminWithGoogle,
   } = useSalon();
 
-  const [identifier, setIdentifier] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
@@ -28,19 +26,11 @@ export const AuthModal: React.FC = () => {
 
   useEffect(() => {
     setError('');
-    if (authModal.portal === 'customer' && authModal.mode === 'login') {
-      setIdentifier('+974 6612 1190');
-      setPassword('');
-    } else if (authModal.portal === 'barber') {
-      setIdentifier('rafiq.barber@gmail.com');
-      setFullName('Rafiq Hasan');
-    } else if (authModal.portal === 'admin') {
+    setLoadingGoogle(false);
+    if (authModal.portal === 'admin') {
       setEmail(ADMIN_EMAIL);
       setPassword('');
     } else {
-      setIdentifier('');
-      setEmail('');
-      setPassword('');
       setFullName('');
       setPhone('');
       setGender('Male');
@@ -53,20 +43,26 @@ export const AuthModal: React.FC = () => {
     openAuthModal(portal, 'login');
   };
 
-  const handleCustomerSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleCustomerGoogle = async () => {
     setError('');
-    const res =
-      authModal.mode === 'login'
-        ? loginCustomer(identifier, password || undefined)
-        : registerCustomer(fullName, email, phone, gender, password);
-    if (!res.ok) setError(res.error || 'Could not authenticate.');
+    setLoadingGoogle(true);
+    const res = await loginCustomerWithGoogle({
+      fullName: fullName.trim() || undefined,
+      phone: phone.trim() || undefined,
+      gender,
+    });
+    setLoadingGoogle(false);
+    if (!res.ok) setError(res.error || 'Customer sign-in failed.');
   };
 
-  const handleBarberSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleBarberGoogle = async () => {
     setError('');
-    const res = loginBarber(identifier, fullName);
+    setLoadingGoogle(true);
+    const res = await loginBarberWithGoogle({
+      fullName: fullName.trim() || undefined,
+      phone: phone.trim() || undefined,
+    });
+    setLoadingGoogle(false);
     if (!res.ok) setError(res.error || 'Barber sign-in failed.');
   };
 
@@ -131,18 +127,17 @@ export const AuthModal: React.FC = () => {
         <div className="p-6 sm:p-7">
           <div className="mb-5">
             <h2 className="font-display text-2xl font-semibold text-[#061C5C]">
-              {authModal.portal === 'customer' &&
-                (authModal.mode === 'login' ? 'Customer Sign In' : 'Customer Registration')}
-              {authModal.portal === 'barber' && 'Barber Login'}
+              {authModal.portal === 'customer' && 'Customer Sign In'}
+              {authModal.portal === 'barber' && 'Barber Sign In'}
               {authModal.portal === 'admin' && 'Admin Console (Owner Only)'}
             </h2>
             <p className="mt-1 text-xs leading-relaxed text-black/60">
               {authModal.portal === 'customer' &&
-                'Sign in using your Phone Number or Gmail address.'}
+                'Sign in with Google so your bookings sync live across all phones and devices.'}
               {authModal.portal === 'barber' &&
-                'Sign in using your Gmail ID or Phone Number. Private details go only to Admin.'}
+                'Sign in with Google to submit your full profile for Admin review. Once accepted, customers will see your profile live.'}
               {authModal.portal === 'admin' &&
-                'Restricted strictly to the salon owner to view all private records and sync Google Sheets.'}
+                'Sign in with the owner Google account to view all live barber requests, customers, bookings, and sync Google Sheets.'}
             </p>
           </div>
 
@@ -153,215 +148,99 @@ export const AuthModal: React.FC = () => {
           )}
 
           {authModal.portal === 'customer' && (
-            <form onSubmit={handleCustomerSubmit} className="space-y-4">
-              {authModal.mode === 'login' ? (
-                <>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
-                      Phone Number or Gmail ID *
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={identifier}
-                      onChange={(e) => setIdentifier(e.target.value)}
-                      placeholder="+974 6612 1190 or you@gmail.com"
-                      className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
-                      Password (optional for phone preview)
-                    </label>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Leave blank for quick demo login"
-                      className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                    />
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Full Name *</label>
-                    <input
-                      type="text"
-                      required
-                      value={fullName}
-                      onChange={(e) => setFullName(e.target.value)}
-                      placeholder="Your full name"
-                      className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                    />
-                  </div>
-                  <div className="grid grid-cols-2 gap-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">Phone Number *</label>
-                      <input
-                        type="tel"
-                        required
-                        value={phone}
-                        onChange={(e) => setPhone(e.target.value)}
-                        placeholder="+974 5500 0000"
-                        className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-medium">Gender</label>
-                      <select
-                        value={gender}
-                        onChange={(e) => setGender(e.target.value as Gender)}
-                        className="w-full border border-black/20 bg-white px-3 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                      >
-                        <option value="Male">Male</option>
-                        <option value="Female">Female</option>
-                        <option value="Other">Other</option>
-                      </select>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Gmail Address (optional)</label>
-                    <input
-                      type="email"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      placeholder="you@gmail.com"
-                      className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-xs font-medium">Password (optional)</label>
-                    <input
-                      type="password"
-                      value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Create a password"
-                      className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                    />
-                  </div>
-                </>
-              )}
-
-              <button
-                type="submit"
-                className="flex w-full items-center justify-center gap-2 bg-[#061C5C] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#0D0D0F]"
-              >
-                <span>{authModal.mode === 'login' ? 'Sign In' : 'Create Account'}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-
-              {authModal.mode === 'login' && (
-                <div className="grid grid-cols-2 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setIdentifier('+974 6612 1190')}
-                    className="border border-black/15 px-3 py-2 text-left text-xs hover:border-[#F5C518]"
-                  >
-                    <span className="block font-semibold">Omar Ali</span>
-                    <span className="block font-mono text-[11px] text-black/50">+974 6612 1190</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setIdentifier('nadia.h@gmail.com')}
-                    className="border border-black/15 px-3 py-2 text-left text-xs hover:border-[#F5C518]"
-                  >
-                    <span className="block font-semibold">Nadia Hassan</span>
-                    <span className="block truncate text-[11px] text-black/50">nadia.h@gmail.com</span>
-                  </button>
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div className="col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
+                    Full Name (optional for new account)
+                  </label>
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your name"
+                    className="w-full border border-black/20 px-3.5 py-2 text-sm focus:border-[#061C5C] focus:outline-none"
+                  />
                 </div>
-              )}
-
-              <div className="pt-1 text-center text-xs text-black/60">
-                {authModal.mode === 'login' ? (
-                  <>
-                    New customer?{' '}
-                    <button
-                      type="button"
-                      onClick={() => openAuthModal('customer', 'register')}
-                      className="font-semibold text-[#061C5C] hover:text-[#B8924A]"
-                    >
-                      Register with Phone / Gmail
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    Already registered?{' '}
-                    <button
-                      type="button"
-                      onClick={() => openAuthModal('customer', 'login')}
-                      className="font-semibold text-[#061C5C] hover:text-[#B8924A]"
-                    >
-                      Sign in
-                    </button>
-                  </>
-                )}
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
+                    Phone (optional)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+974 5500 0000"
+                    className="w-full border border-black/20 px-3.5 py-2 text-sm focus:border-[#061C5C] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
+                    Gender
+                  </label>
+                  <select
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value as Gender)}
+                    className="w-full border border-black/20 bg-white px-3 py-2 text-sm focus:border-[#061C5C] focus:outline-none"
+                  >
+                    <option value="Male">Male</option>
+                    <option value="Female">Female</option>
+                    <option value="Other">Other</option>
+                  </select>
+                </div>
               </div>
-            </form>
+
+              <GoogleSignInButton
+                onClick={handleCustomerGoogle}
+                disabled={loadingGoogle}
+                label={loadingGoogle ? 'Signing in...' : 'Continue with Google'}
+                className="w-full"
+              />
+              <p className="text-center text-[11px] text-black/55">
+                You can update your phone number and profile anytime after signing in.
+              </p>
+            </div>
           )}
 
           {authModal.portal === 'barber' && (
-            <form onSubmit={handleBarberSubmit} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
-                  Gmail ID or Phone Number *
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={identifier}
-                  onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="yourname@gmail.com or +974 5500 0000"
-                  className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                />
-              </div>
-
-              <div>
-                <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
-                  Full Name (for first-time registration)
-                </label>
-                <input
-                  type="text"
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Your full name"
-                  className="w-full border border-black/20 px-3.5 py-2.5 text-sm focus:border-[#061C5C] focus:outline-none"
-                />
-              </div>
-
-              <button
-                type="submit"
-                className="flex w-full items-center justify-center gap-2 bg-[#F5C518] px-4 py-3 text-sm font-semibold text-[#061C5C] transition-colors hover:bg-[#061C5C] hover:text-white"
-              >
-                <span>Continue as Barber</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-
-              <div className="border-t border-black/10 pt-3">
-                <p className="mb-2 text-xs font-medium text-black/55">Demo barbers:</p>
-                <div className="grid grid-cols-2 gap-2">
-                  {[
-                    { name: 'Rafiq Hasan', id: 'rafiq.barber@gmail.com' },
-                    { name: 'Tariq Ahmed', id: '+974 5589 8834' },
-                    { name: 'Sara Karim', id: 'sara.karim@gmail.com' },
-                    { name: 'New Barber', id: '+974 5599 1234' },
-                  ].map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => {
-                        setIdentifier(p.id);
-                        setFullName(p.name === 'New Barber' ? 'Faisal Rahman' : p.name);
-                      }}
-                      className="border border-black/15 px-3 py-2 text-left text-xs hover:border-[#F5C518]"
-                    >
-                      <span className="block font-semibold text-[#0D0D0F]">{p.name}</span>
-                      <span className="block truncate font-mono text-[11px] text-black/50">{p.id}</span>
-                    </button>
-                  ))}
+            <div className="space-y-4">
+              <div className="space-y-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
+                    Full Name (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    placeholder="Your full name"
+                    className="w-full border border-black/20 px-3.5 py-2 text-sm focus:border-[#061C5C] focus:outline-none"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-[#0D0D0F]">
+                    Phone Number (optional — you can enter it in next step)
+                  </label>
+                  <input
+                    type="tel"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    placeholder="+974 5500 0000"
+                    className="w-full border border-black/20 px-3.5 py-2 text-sm focus:border-[#061C5C] focus:outline-none"
+                  />
                 </div>
               </div>
-            </form>
+
+              <GoogleSignInButton
+                onClick={handleBarberGoogle}
+                disabled={loadingGoogle}
+                label={loadingGoogle ? 'Signing in...' : 'Sign in with Google as Barber'}
+                className="w-full"
+              />
+              <p className="text-center text-[11px] text-black/55">
+                After signing in, enter your QID, phone, gender, DOB, nationality, fee (QAR), and photos. Your request goes live to Admin for approval.
+              </p>
+            </div>
           )}
 
           {authModal.portal === 'admin' && (
@@ -370,11 +249,17 @@ export const AuthModal: React.FC = () => {
                 <GoogleSignInButton
                   onClick={handleAdminGoogle}
                   disabled={loadingGoogle}
-                  label={loadingGoogle ? 'Connecting Google...' : 'Sign in with Google (Connect Sheets)'}
+                  label={
+                    loadingGoogle
+                      ? 'Connecting Google...'
+                      : 'Sign in with Google (Live Admin & Sheets)'
+                  }
                   className="w-full"
                 />
                 <p className="text-center text-[11px] text-black/55">
-                  Sign in with <span className="font-mono text-[#061C5C]">{ADMIN_EMAIL}</span> to open Admin Console with live Google Sheets sync.
+                  Sign in with{' '}
+                  <span className="font-mono text-[#061C5C]">{ADMIN_EMAIL}</span> to access
+                  live barber requests, customers, bookings &amp; Google Sheets sync.
                 </p>
               </div>
 

@@ -138,6 +138,7 @@ export interface SalonService {
 
 export interface Appointment {
   id: string; // e.g. SZ-849201
+  slotId?: string;
   customerId: string;
   customerName: string;
   customerEmail: string;
@@ -177,6 +178,17 @@ export interface ContactMessage {
   subject: string;
   message: string;
   createdAt: string;
+}
+
+export interface BookingSlot {
+  slotId: string;
+  barberId: string;
+  barberOwnerId: string;
+  ownerId: string;
+  appointmentId: string;
+  date: string;
+  timeSlot: string;
+  active: boolean;
 }
 
 export type AppRoute = 'home' | 'customer' | 'barber' | 'barber-onboarding' | 'admin';

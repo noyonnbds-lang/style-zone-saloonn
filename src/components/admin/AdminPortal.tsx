@@ -9,7 +9,6 @@ import {
   Plus,
   Pencil,
   Trash2,
-  RotateCcw,
   Search,
   Sheet,
   ExternalLink,
@@ -56,7 +55,9 @@ export const AdminPortal: React.FC = () => {
     updateService,
     deleteService,
     updateAppointmentStatus,
-    resetDemoData,
+    seedStarterServices,
+    cloudAdminConnected,
+    loginAdminWithGoogle,
     googleUser,
     sheetsConnected,
     spreadsheetId,
@@ -260,6 +261,24 @@ export const AdminPortal: React.FC = () => {
         </button>
       }
     >
+      {!cloudAdminConnected && (
+        <div className="mb-6 flex flex-col justify-between gap-4 border-2 border-[#F5C518] bg-[#F8F4EB] p-5 sm:flex-row sm:items-center">
+          <div>
+            <p className="text-sm font-semibold text-[#061C5C]">
+              Connect Admin Google Account for Live Data
+            </p>
+            <p className="mt-1 text-xs text-black/70">
+              Sign in with Google (<span className="font-mono">noyon.nbds@gmail.com</span>) to load live barber requests, customers, bookings, and approve barbers across all phones.
+            </p>
+          </div>
+          <GoogleSignInButton
+            onClick={() => void loginAdminWithGoogle()}
+            label="Sign in with Google"
+            className="shrink-0"
+          />
+        </div>
+      )}
+
       {/* Overview */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
@@ -358,15 +377,24 @@ export const AdminPortal: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex justify-end">
-            <button
-              onClick={resetDemoData}
-              className="inline-flex items-center gap-1.5 border border-black/20 bg-white px-3.5 py-2 text-xs font-medium text-black/70 hover:border-[#061C5C]"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>Reset Local Demo Data</span>
-            </button>
-          </div>
+          {cloudAdminConnected && services.length === 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border border-black/15 bg-[#F7F7F5] p-5">
+              <div>
+                <p className="text-sm font-semibold text-[#061C5C]">
+                  No salon services in the database yet
+                </p>
+                <p className="text-xs text-black/65">
+                  Load the 6 starter grooming services priced in QAR so customers can start booking immediately.
+                </p>
+              </div>
+              <button
+                onClick={() => void seedStarterServices()}
+                className="bg-[#061C5C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+              >
+                Load Starter Services (QAR)
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -720,6 +748,19 @@ export const AdminPortal: React.FC = () => {
           </form>
 
           <div className="space-y-3 lg:col-span-8">
+            {services.length === 0 && cloudAdminConnected && (
+              <div className="border border-black/15 bg-white p-6 text-center">
+                <p className="text-sm text-black/65">
+                  Add your first service on the left or load starter services in QAR.
+                </p>
+                <button
+                  onClick={() => void seedStarterServices()}
+                  className="mt-4 bg-[#061C5C] px-4 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+                >
+                  Load Starter Services (6)
+                </button>
+              </div>
+            )}
             {services.map((svc) => (
               <div
                 key={svc.id}
