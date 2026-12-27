@@ -24,17 +24,13 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
     function isOwner(uid) {
       return isSignedIn() && request.auth.uid == uid;
     }
 
     function isAdmin() {
-      return isVerified() && (
-        request.auth.token.email == 'noyon.nbds@gmail.com' ||
+      return isSignedIn() && (
+        (request.auth.token.email_verified == true && request.auth.token.email == 'noyon.nbds@gmail.com') ||
         exists(/databases/$(database)/documents/admins/$(request.auth.uid))
       );
     }
@@ -298,7 +294,7 @@ service cloud.firestore {
         || isAdmin()
         || (isSignedIn() && existing().userId == request.auth.uid);
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(barberId)
         && isValidBarberPublic(incoming())
         && incoming().id == barberId
@@ -316,7 +312,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -340,7 +336,7 @@ service cloud.firestore {
       allow get: if isValidId(barberId) && (isOwner(barberId) || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(barberId)
         && isValidBarberPrivate(incoming())
         && incoming().id == barberId
@@ -358,7 +354,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -378,7 +374,7 @@ service cloud.firestore {
       allow get: if isValidId(customerId) && (isOwner(customerId) || isAdmin());
       allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(customerId)
         && isValidCustomer(incoming())
         && incoming().id == customerId
@@ -393,7 +389,7 @@ service cloud.firestore {
         && incoming().userId == existing().userId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -411,7 +407,7 @@ service cloud.firestore {
       allow get: if isValidId(barberId);
       allow list: if true;
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(barberId)
         && isValidSchedule(incoming())
         && incoming().barberId == barberId
@@ -422,7 +418,7 @@ service cloud.firestore {
         && isValidSchedule(incoming())
         && incoming().barberId == existing().barberId
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -470,7 +466,7 @@ service cloud.firestore {
         )
       );
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(appointmentId)
         && isValidAppointment(incoming())
         && incoming().id == appointmentId
@@ -492,7 +488,7 @@ service cloud.firestore {
         && incoming().barberId == existing().barberId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -522,7 +518,7 @@ service cloud.firestore {
           existing().barberOwnerId == request.auth.uid
         ));
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(slotId)
         && isValidBookingSlot(incoming())
         && incoming().slotId == slotId
@@ -539,7 +535,7 @@ service cloud.firestore {
         && incoming().barberOwnerId == existing().barberOwnerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && isVerified()
+        && isSignedIn()
         && (
           isAdmin() ||
           (
@@ -568,7 +564,7 @@ service cloud.firestore {
       allow list: if (isAdmin() && existing().recipientRole == 'admin')
         || (isSignedIn() && existing().recipientId == request.auth.uid);
 
-      allow create: if isVerified()
+      allow create: if isSignedIn()
         && isValidId(notifId)
         && isValidNotification(incoming())
         && incoming().id == notifId
@@ -583,7 +579,7 @@ service cloud.firestore {
         && incoming().recipientId == existing().recipientId
         && incoming().recipientRole == existing().recipientRole
         && incoming().createdAt == existing().createdAt
-        && isVerified()
+        && isSignedIn()
         && (
           (isAdmin() && existing().recipientRole == 'admin') ||
           existing().recipientId == request.auth.uid

@@ -4,7 +4,7 @@ import {
   signInWithPopup,
   User,
 } from 'firebase/auth';
-import { auth } from './firebase';
+import { auth, formatFirebaseAuthError } from './firebase';
 
 export { auth };
 export const SHEETS_SCOPES = ['https://www.googleapis.com/auth/spreadsheets'];
@@ -47,6 +47,8 @@ export const signInWithGoogleSheets = async (): Promise<{
     }
     cachedAccessToken = credential.accessToken;
     return { user: result.user, accessToken: cachedAccessToken };
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
   } finally {
     isSigningIn = false;
   }

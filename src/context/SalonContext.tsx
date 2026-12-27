@@ -39,7 +39,9 @@ import {
   db,
   handleFirestoreError,
   OperationType,
+  registerWithIdentifierPassword,
   signInWithGoogleAccount,
+  signInWithIdentifierPassword,
   testConnection,
 } from '../services/firebase';
 import {
@@ -221,10 +223,31 @@ interface SalonContextValue {
   syncNowToGoogleSheets: () => Promise<ActionResult>;
 
   // Auth actions
+  loginCustomerWithCredentials: (
+    identifier: string,
+    password: string
+  ) => Promise<ActionResult>;
+  registerCustomerWithCredentials: (input: {
+    fullName: string;
+    identifier: string;
+    phone?: string;
+    gender: Gender;
+    password: string;
+  }) => Promise<ActionResult>;
   loginCustomerWithGoogle: (prefill?: {
     fullName?: string;
     phone?: string;
     gender?: Gender;
+  }) => Promise<ActionResult>;
+  loginBarberWithCredentials: (
+    identifier: string,
+    password: string
+  ) => Promise<ActionResult>;
+  registerBarberWithCredentials: (input: {
+    fullName: string;
+    identifier: string;
+    phone?: string;
+    password: string;
   }) => Promise<ActionResult>;
   loginBarberWithGoogle: (prefill?: {
     fullName?: string;
@@ -324,6 +347,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   // Firebase Auth & Sheets state (token kept STRICTLY in memory)
   const [authReady, setAuthReady] = useState(false);
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [barberDraftPrefill, setBarberDraftPrefill] = useState<{
+    fullName?: string;
+    phone?: string;
+  }>({});
   const [activeRole, setActiveRole] = useState<UserRole | null>(() => getSavedIntent());
   const [localAdminMode, setLocalAdminMode] = useState(false);
   const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(null);
@@ -913,9 +940,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     return {
       id: firebaseUser.uid,
       userId: firebaseUser.uid,
-      fullName: firebaseUser.displayName || '',
+      fullName: barberDraftPrefill.fullName || firebaseUser.displayName || '',
       email: firebaseUser.email || '',
-      phone: '',
+      phone: barberDraftPrefill.phone || '',
       gender: 'Male',
       qid: '',
       dateOfBirth: '',
@@ -936,7 +963,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       createdAt: now,
       updatedAt: now,
     };
-  }, [activeRole, firebaseUser, ownPublicBarber, ownPrivateBarber]);
+  }, [activeRole, firebaseUser, ownPublicBarber, ownPrivateBarber, barberDraftPrefill]);
 
   const currentCustomer = useMemo<CustomerProfile | null>(() => {
     if (activeRole !== 'customer' || !firebaseUser) return null;
@@ -1221,6 +1248,67 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
+  // --- Phone Number / Gmail + Password Auth for Customers ---
+  const loginCustomerWithCredentials = async (
+    identifier: string,
+    password: string
+  ): Promise<ActionResult> => {
+    try {
+      const user = await signInWithIdentifierPassword(identifier, password);
+      setActiveRole('customer');
+      saveIntent('customer');
+      setLocalAdminMode(false);
+      closeAuthModal();
+      setRoute('customer');
+      showToast(`Welcome back, ${user.displayName || 'Customer'}!`);
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Sign-in failed.',
+      };
+    }
+  };
+
+  const registerCustomerWithCredentials: SalonContextValue['registerCustomerWithCredentials'] =
+    async ({ fullName, identifier, phone, gender, password }) => {
+      if (!fullName.trim()) {
+        return { ok: false, error: 'Enter your full name.' };
+      }
+      try {
+        const reg = await registerWithIdentifierPassword(
+          identifier,
+          password,
+          fullName.trim()
+        );
+        setActiveRole('customer');
+        saveIntent('customer');
+        setLocalAdminMode(false);
+
+        const realPhone = reg.isPhone ? reg.displayPhone : (phone?.trim() || '');
+        await setDoc(doc(db, 'customers', reg.user.uid), {
+          id: reg.user.uid,
+          userId: reg.user.uid,
+          fullName: fullName.trim().slice(0, 100),
+          email: reg.displayEmail.slice(0, 160),
+          phone: realPhone.slice(0, 40),
+          gender,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+
+        closeAuthModal();
+        setRoute('customer');
+        showToast(`Account created! Welcome, ${fullName.trim()}.`);
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not create account.',
+        };
+      }
+    };
+
   // --- Real Google Sign-In for Customers ---
   const loginCustomerWithGoogle = async (prefill?: {
     fullName?: string;
@@ -1264,6 +1352,65 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
+  // --- Phone Number / Gmail + Password Auth for Barbers ---
+  const loginBarberWithCredentials = async (
+    identifier: string,
+    password: string
+  ): Promise<ActionResult> => {
+    try {
+      const user = await signInWithIdentifierPassword(identifier, password);
+      setActiveRole('barber');
+      saveIntent('barber');
+      setLocalAdminMode(false);
+
+      const privSnap = await getDoc(doc(db, 'barbers_private', user.uid));
+      closeAuthModal();
+      if (!privSnap.exists() || !privSnap.data()?.profileCompleted) {
+        setRoute('barber-onboarding');
+        showToast('Complete your barber details and submit for Admin approval.');
+      } else {
+        setRoute('barber');
+        showToast(`Welcome back, ${privSnap.data().fullName || user.displayName || 'Barber'}.`);
+      }
+      return { ok: true };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Barber sign-in failed.',
+      };
+    }
+  };
+
+  const registerBarberWithCredentials: SalonContextValue['registerBarberWithCredentials'] =
+    async ({ fullName, identifier, phone, password }) => {
+      if (!fullName.trim()) {
+        return { ok: false, error: 'Enter your full name.' };
+      }
+      try {
+        const reg = await registerWithIdentifierPassword(
+          identifier,
+          password,
+          fullName.trim()
+        );
+        setActiveRole('barber');
+        saveIntent('barber');
+        setLocalAdminMode(false);
+        setBarberDraftPrefill({
+          fullName: fullName.trim(),
+          phone: reg.isPhone ? reg.displayPhone : (phone?.trim() || ''),
+        });
+        closeAuthModal();
+        setRoute('barber-onboarding');
+        showToast('Account created! Now complete your details & submit for Admin approval.');
+        return { ok: true };
+      } catch (err) {
+        return {
+          ok: false,
+          error: err instanceof Error ? err.message : 'Could not create barber account.',
+        };
+      }
+    };
+
   // --- Real Google Sign-In for Barbers ---
   const loginBarberWithGoogle = async (prefill?: {
     fullName?: string;
@@ -1278,9 +1425,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const privSnap = await getDoc(doc(db, 'barbers_private', user.uid));
       closeAuthModal();
       if (!privSnap.exists() || !privSnap.data()?.profileCompleted) {
-        if (prefill?.fullName?.trim() || prefill?.phone?.trim()) {
-          // Pre-fill stays in state via user displayName / onboarding form
-        }
+        setBarberDraftPrefill({
+          fullName: prefill?.fullName?.trim() || user.displayName || '',
+          phone: prefill?.phone?.trim() || '',
+        });
         setRoute('barber-onboarding');
         showToast('Complete your barber details and submit for Admin approval.');
       } else {
@@ -2008,7 +2156,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     createAndLinkSpreadsheet,
     linkExistingSpreadsheet,
     syncNowToGoogleSheets,
+    loginCustomerWithCredentials,
+    registerCustomerWithCredentials,
     loginCustomerWithGoogle,
+    loginBarberWithCredentials,
+    registerBarberWithCredentials,
     loginBarberWithGoogle,
     loginAdminPassword,
     loginAdminWithGoogle,
