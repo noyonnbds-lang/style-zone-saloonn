@@ -272,11 +272,17 @@ export const HomePage: React.FC = () => {
             {/* Uploaded Logo Banner */}
             <BrandLogo variant="banner" className="mb-7 max-w-xl" />
 
-            <h1 className="font-display text-4xl font-semibold leading-[1.1] tracking-tight text-white sm:text-5xl">
-              Book your barber by date, time, and service in QAR.
+            <p className="text-base font-semibold tracking-wide text-[#F5C518] sm:text-lg">
+              Congratulations! Our Style Zone Saloon
+            </p>
+            <h1 className="mt-2 font-display text-3xl font-semibold leading-[1.12] tracking-tight text-white sm:text-5xl">
+              Book your barber by date, time and services
             </h1>
-            <p className="mt-4 max-w-xl text-base leading-relaxed text-white/85">
-              Fast, private salon booking. Customers see each barber’s name, gender, phone number, charge fee in Riyal, sample work photos, and live availability.
+            <p className="mt-4 max-w-xl text-sm leading-relaxed text-white/85 sm:text-base">
+              We are dedicated to providing professional grooming, haircuts, hairstyling, and premium beauty services. Our experienced barbers focus on quality, comfort, and customer satisfaction.
+            </p>
+            <p className="mt-3 max-w-xl text-sm leading-relaxed text-white/80">
+              Book your appointment easily, choose your preferred barber, and enjoy a professional grooming experience.
             </p>
 
             <div className="mt-9 grid gap-4 sm:grid-cols-2">

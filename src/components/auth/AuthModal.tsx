@@ -411,9 +411,6 @@ export const AuthModal: React.FC = () => {
                     <span>Sign In to Admin Console</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
-                  <p className="text-center text-[11px] text-black/50">
-                    Local preview password: <span className="font-mono">admin123</span>
-                  </p>
                 </form>
               </div>
             </div>

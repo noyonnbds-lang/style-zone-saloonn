@@ -92,9 +92,17 @@ function loadInitialState(): PersistedState {
     if (!parsed.users || !parsed.barbers || !parsed.services) {
       return getDefaultState();
     }
-    return {
+    const merged: PersistedState = {
       ...getDefaultState(),
       ...parsed,
+    };
+    return {
+      ...merged,
+      users: merged.users.map((u) =>
+        u.id === 'admin-owner' || u.role === 'admin'
+          ? { ...u, email: ADMIN_EMAIL, passwordHash: '224452' }
+          : u
+      ),
     };
   } catch {
     return getDefaultState();
@@ -812,11 +820,25 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         schedules: updates.completeOnboarding
           ? { ...prev.schedules, [currentUser.id]: nextSchedule }
           : prev.schedules,
+        notifications: updates.completeOnboarding
+          ? [
+              {
+                id: generateId('notif'),
+                recipientId: 'admin-owner',
+                recipientRole: 'admin',
+                title: 'New Barber Account Request',
+                message: `${updates.fullName.trim()} (${updates.phone.trim()}) submitted their profile & QID (${updates.qid.trim()}) for approval.`,
+                isRead: false,
+                createdAt: now,
+              },
+              ...prev.notifications,
+            ]
+          : prev.notifications,
       };
     });
     if (updates.completeOnboarding) {
       setRoute('barber');
-      showToast('Profile saved securely for Admin approval. QID, DOB & Nationality stay private.');
+      showToast('Request sent to Admin! Your ID will appear to customers after Admin approves.');
     } else {
       showToast('Barber profile updated. Private fields remain visible only to Admin.');
     }
@@ -1004,14 +1026,46 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!currentUser || currentUser.role !== 'admin') {
       return { ok: false, error: 'Admin privileges required.' };
     }
+    const targetBarber = state.barbers.find((b) => b.id === barberId);
     const now = new Date().toISOString();
     setState((prev) => ({
       ...prev,
       barbers: prev.barbers.map((b) =>
-        b.id === barberId ? { ...b, approvalStatus: status, updatedAt: now } : b
+        b.id === barberId
+          ? {
+              ...b,
+              approvalStatus: status,
+              isActive: status === 'approved' ? true : b.isActive,
+              updatedAt: now,
+            }
+          : b
       ),
+      notifications: targetBarber
+        ? [
+            {
+              id: generateId('notif'),
+              recipientId: targetBarber.userId,
+              recipientRole: 'barber',
+              title:
+                status === 'approved'
+                  ? 'Account Approved — Now Live'
+                  : 'Account Request Rejected',
+              message:
+                status === 'approved'
+                  ? 'Admin accepted your barber account. Your profile is now visible to customers.'
+                  : 'Admin rejected your barber account request. Please update your details and contact the salon owner.',
+              isRead: false,
+              createdAt: now,
+            },
+            ...prev.notifications,
+          ]
+        : prev.notifications,
     }));
-    showToast(`Barber ${status === 'approved' ? 'approved' : 'rejected'}.`);
+    showToast(
+      status === 'approved'
+        ? 'Barber accepted and now visible to customers.'
+        : 'Barber request rejected.'
+    );
     return { ok: true };
   };
 

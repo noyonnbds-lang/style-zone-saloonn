@@ -29,7 +29,7 @@ export const INITIAL_USERS: UserAccount[] = [
   {
     id: 'admin-owner',
     email: ADMIN_EMAIL,
-    passwordHash: 'admin123',
+    passwordHash: '224452',
     role: 'admin',
     fullName: 'Noyon (Admin)',
     phone: '+974 5000 0100',

@@ -36,9 +36,9 @@ export const BrandLogo: React.FC<BrandLogoProps> = ({
     >
       <span
         aria-hidden="true"
-        className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#F5C518] bg-gradient-to-br from-[#F5C518] to-[#B8924A] text-[10px] font-bold text-[#061C5C]"
+        className="flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#F5C518] bg-gradient-to-br from-[#F5C518] to-[#B8924A] text-[10px] font-bold tracking-tight text-[#061C5C]"
       >
-        SZ
+        NB
       </span>
       <span className="flex flex-col leading-none">
         <span className="flex items-baseline gap-1">

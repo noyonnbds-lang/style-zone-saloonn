@@ -336,13 +336,19 @@ export const AdminPortal: React.FC = () => {
                           onClick={() => setInspectBarber(barber)}
                           className="border border-black/20 px-3 py-1.5 text-xs font-medium"
                         >
-                          Details
+                          Check Data
                         </button>
                         <button
                           onClick={() => setBarberApproval(barber.id, 'approved')}
                           className="bg-[#061C5C] px-3 py-1.5 text-xs font-semibold text-white"
                         >
-                          Approve
+                          Accept
+                        </button>
+                        <button
+                          onClick={() => setBarberApproval(barber.id, 'rejected')}
+                          className="border border-black/20 px-3 py-1.5 text-xs font-semibold text-[#991B1B]"
+                        >
+                          Reject
                         </button>
                       </div>
                     </div>
@@ -560,7 +566,7 @@ export const AdminPortal: React.FC = () => {
                             onClick={() => setBarberApproval(barber.id, 'approved')}
                             className="bg-[#061C5C] px-2.5 py-1.5 text-xs font-semibold text-white"
                           >
-                            Approve
+                            Accept
                           </button>
                         )}
                         {barber.approvalStatus === 'pending' && (
@@ -943,27 +949,36 @@ export const AdminPortal: React.FC = () => {
 
             <div className="divide-y divide-black/10 p-6 text-sm">
               {[
+                { label: 'Approval Status', value: inspectBarber.approvalStatus.toUpperCase() },
                 { label: 'Qatar ID (QID — Private)', value: inspectBarber.qid || 'Not provided', mono: true },
                 { label: 'Date of Birth (Private)', value: inspectBarber.dateOfBirth || 'Not provided', mono: true },
                 { label: 'Nationality (Private)', value: inspectBarber.nationality || 'Not provided' },
                 { label: 'Gmail (Private)', value: inspectBarber.email, mono: true },
-                { label: 'Phone Number (Public)', value: inspectBarber.phone, mono: true },
+                { label: 'Phone Number (Public)', value: inspectBarber.phone || 'Not provided', mono: true },
                 { label: 'Gender (Public)', value: inspectBarber.gender },
+                { label: 'Experience', value: `${inspectBarber.yearsExperience} years`, mono: true },
+                { label: 'Skills', value: inspectBarber.skills?.join(', ') || 'Not specified' },
                 { label: 'Charge Fee (QAR)', value: `${inspectBarber.rateQar} QAR`, mono: true },
                 { label: 'Available Days', value: formatAvailableDaysSummary(schedules[inspectBarber.id]) },
                 { label: 'Available Hours', value: formatHoursSummary(schedules[inspectBarber.id]), mono: true },
               ].map((row) => (
                 <div key={row.label} className="flex justify-between gap-4 py-2.5">
                   <span className="text-black/55">{row.label}</span>
-                  <span className={`font-medium text-[#0D0D0F] ${row.mono ? 'font-mono tabular-nums' : ''}`}>
+                  <span className={`text-right font-medium text-[#0D0D0F] ${row.mono ? 'font-mono tabular-nums' : ''}`}>
                     {row.value}
                   </span>
                 </div>
               ))}
+              {inspectBarber.bio && (
+                <div className="py-3">
+                  <p className="text-xs font-medium text-black/55">Short Bio</p>
+                  <p className="mt-1 text-sm text-[#0D0D0F]">{inspectBarber.bio}</p>
+                </div>
+              )}
             </div>
 
             {inspectBarber.portfolioImages?.length > 0 && (
-              <div className="px-6 pb-6">
+              <div className="px-6 pb-4">
                 <p className="mb-2 text-xs font-semibold text-[#0D0D0F]">
                   Sample Work Photos
                 </p>
@@ -981,6 +996,41 @@ export const AdminPortal: React.FC = () => {
                 </div>
               </div>
             )}
+
+            <div className="flex flex-wrap items-center justify-end gap-2 border-t border-black/10 bg-[#F7F7F5] px-6 py-4">
+              {inspectBarber.approvalStatus !== 'rejected' && (
+                <button
+                  onClick={() => {
+                    setBarberApproval(inspectBarber.id, 'rejected');
+                    setInspectBarber((prev) =>
+                      prev ? { ...prev, approvalStatus: 'rejected' } : null
+                    );
+                  }}
+                  className="border border-black/20 bg-white px-4 py-2 text-xs font-semibold text-[#991B1B]"
+                >
+                  Reject
+                </button>
+              )}
+              {inspectBarber.approvalStatus !== 'approved' && (
+                <button
+                  onClick={() => {
+                    setBarberApproval(inspectBarber.id, 'approved');
+                    setInspectBarber((prev) =>
+                      prev ? { ...prev, approvalStatus: 'approved', isActive: true } : null
+                    );
+                  }}
+                  className="bg-[#061C5C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+                >
+                  Accept &amp; Show to Customers
+                </button>
+              )}
+              <button
+                onClick={() => setInspectBarber(null)}
+                className="border border-black/20 bg-white px-4 py-2 text-xs font-medium text-[#0D0D0F]"
+              >
+                Close
+              </button>
+            </div>
           </div>
         </div>
       )}
