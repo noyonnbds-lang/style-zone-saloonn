@@ -27,6 +27,7 @@
         "bio": { "type": "string", "maxLength": 1000 },
         "yearsExperience": { "type": "number" },
         "skills": { "type": "array", "description": "Up to 15 skill strings." },
+        "serviceMenu": { "type": "array", "description": "Up to 15 barber-configured services with QAR price and durationMinutes." },
         "position": { "type": "string", "maxLength": 80 },
         "workingDays": { "type": "array", "description": "Up to 7 day keys." },
         "approvalStatus": { "type": "string", "enum": ["pending", "approved", "rejected"] },

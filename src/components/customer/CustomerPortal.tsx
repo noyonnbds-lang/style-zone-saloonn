@@ -16,6 +16,7 @@ import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
 import { BookingWizard } from './BookingWizard';
+import { buildServiceCatalog, getBarberServices } from '../../utils/barberServices';
 import {
   formatAvailableDaysSummary,
   formatDateDisplay,
@@ -109,18 +110,24 @@ export const CustomerPortal: React.FC = () => {
     [barbers]
   );
 
+  const serviceCatalog = useMemo(
+    () => buildServiceCatalog(approvedBarbers, services),
+    [approvedBarbers, services]
+  );
+
   const filteredBarbers = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return approvedBarbers.filter((b) => {
+      const offered = getBarberServices(b, services);
       const matchQ =
         !q ||
         b.fullName.toLowerCase().includes(q) ||
         b.phone.toLowerCase().includes(q) ||
-        b.skills.some((s) => s.toLowerCase().includes(q));
+        offered.some((s) => s.name.toLowerCase().includes(q));
       const matchGender = genderFilter === 'All' || b.gender === genderFilter;
       return matchQ && matchGender;
     });
-  }, [approvedBarbers, searchQuery, genderFilter]);
+  }, [approvedBarbers, services, searchQuery, genderFilter]);
 
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -404,6 +411,34 @@ export const CustomerPortal: React.FC = () => {
                         </div>
                       )}
 
+                      {(() => {
+                        const offered = getBarberServices(barber, services);
+                        if (offered.length === 0) return null;
+                        return (
+                          <div className="mt-3 space-y-1 border-t border-black/10 pt-3">
+                            <p className="text-[11px] font-semibold text-black/55">
+                              Services &amp; Price (QAR)
+                            </p>
+                            {offered.slice(0, 4).map((svc) => (
+                              <div
+                                key={svc.id}
+                                className="flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="truncate text-[#0D0D0F]">{svc.name}</span>
+                                <span className="shrink-0 font-mono font-semibold text-[#061C5C] tabular-nums">
+                                  {svc.price} QAR
+                                </span>
+                              </div>
+                            ))}
+                            {offered.length > 4 && (
+                              <p className="text-[11px] text-black/45">
+                                +{offered.length - 4} more services when booking
+                              </p>
+                            )}
+                          </div>
+                        );
+                      })()}
+
                       <div className="mt-4 flex-1 border-t border-black/10 pt-3 text-xs text-black/60">
                         <p>
                           Available:{' '}
@@ -432,54 +467,84 @@ export const CustomerPortal: React.FC = () => {
 
       {/* Services */}
       {activeTab === 'services' &&
-        (services.filter((s) => s.isActive).length === 0 ? (
+        (serviceCatalog.length === 0 ? (
           <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-6 py-12 text-center">
             <Scissors className="mx-auto h-7 w-7 text-black/30" />
             <p className="mt-3 font-display text-lg font-semibold text-[#0D0D0F]">
               No services published yet
             </p>
             <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-black/60">
-              Ask the salon Admin to add services or load starter services priced in QAR under Admin Console → Services (QAR).
+              Barbers can add their services and QAR prices under Barber Portal → My Profile.
             </p>
           </div>
         ) : (
           <div className="grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {services
-              .filter((s) => s.isActive)
-              .map((service) => (
-                <div key={service.id} className="flex flex-col border border-black/10 bg-white">
-                  <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
-                    <MediaFallback
-                      src={service.imageUrl}
-                      alt={service.name}
-                      label={service.name}
-                      variant="service"
-                      className="h-full w-full object-cover"
-                    />
-                  </div>
+            {serviceCatalog.map((entry) => {
+              const priceLabel =
+                entry.minPrice === entry.maxPrice
+                  ? `${entry.minPrice} QAR`
+                  : `${entry.minPrice}–${entry.maxPrice} QAR`;
+              return (
+                <div key={entry.key} className="flex flex-col border border-black/10 bg-white">
+                  {entry.imageUrl && (
+                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
+                      <MediaFallback
+                        src={entry.imageUrl}
+                        alt={entry.name}
+                        label={entry.name}
+                        variant="service"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
                   <div className="flex flex-1 flex-col p-5">
                     <div className="flex items-baseline justify-between gap-2">
                       <h3 className="font-display text-xl font-semibold text-[#0D0D0F]">
-                        {service.name}
+                        {entry.name}
                       </h3>
-                      <span className="font-mono text-base font-semibold text-[#061C5C] tabular-nums">
-                        {service.price} QAR
+                      <span className="shrink-0 font-mono text-base font-semibold text-[#061C5C] tabular-nums">
+                        {priceLabel}
                       </span>
                     </div>
                     <p className="mt-1 text-xs text-black/55">
-                      {service.category} ·{' '}
-                      <span className="font-mono tabular-nums">{service.durationMinutes} min</span>
+                      {entry.category} ·{' '}
+                      <span className="font-mono tabular-nums">{entry.durationMinutes} min</span>
                     </p>
-                    <p className="mt-3 flex-1 text-sm text-black/75">{service.description}</p>
+                    <p className="mt-2 text-xs text-black/70">{entry.description}</p>
+                    {entry.providers.length > 0 && (
+                      <div className="mt-3 space-y-1.5 border-t border-black/10 pt-3">
+                        <p className="text-[11px] font-semibold text-black/55">
+                          Available Barbers &amp; Pay (QAR)
+                        </p>
+                        {entry.providers.map((p) => (
+                          <div
+                            key={`${entry.key}-${p.barberId}`}
+                            className="flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="truncate font-medium text-[#0D0D0F]">
+                              {p.barberName}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleBookNow(p.barberId, p.serviceId)}
+                              className="shrink-0 font-mono font-semibold text-[#061C5C] underline-offset-2 hover:underline tabular-nums"
+                            >
+                              {p.price} QAR · Book
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     <button
-                      onClick={() => handleBookNow(undefined, service.id)}
+                      onClick={() => handleBookNow(entry.primaryBarberId, entry.serviceId)}
                       className="mt-4 w-full bg-[#061C5C] py-2.5 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
                     >
-                      Book {service.name}
+                      Book {entry.name}
                     </button>
                   </div>
                 </div>
-              ))}
+              );
+            })}
           </div>
         ))}
 

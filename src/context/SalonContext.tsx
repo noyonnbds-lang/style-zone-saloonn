@@ -25,6 +25,7 @@ import {
   AuthModalState,
   BarberProfile,
   BarberSchedule,
+  BarberServiceItem,
   BookingSlot,
   ContactMessage,
   CustomerProfile,
@@ -34,6 +35,7 @@ import {
   UserAccount,
   UserRole,
 } from '../types/salon';
+import { getBarberServices, sanitizeServiceMenu } from '../utils/barberServices';
 import {
   auth,
   db,
@@ -139,6 +141,9 @@ function mapPublicBarberDoc(id: string, d: Record<string, unknown>): BarberProfi
     skills: Array.isArray(d.skills)
       ? d.skills.filter((x): x is string => typeof x === 'string').slice(0, 15)
       : ['Haircut'],
+    serviceMenu: Array.isArray(d.serviceMenu)
+      ? sanitizeServiceMenu(d.serviceMenu as BarberServiceItem[])
+      : undefined,
     position: String(d.position || 'Barber'),
     workingDays: Array.isArray(d.workingDays)
       ? (d.workingDays.filter((x): x is string => typeof x === 'string').slice(0, 7) as DayKey[])
@@ -279,6 +284,7 @@ interface SalonContextValue {
     bio: string;
     yearsExperience: number;
     skills: string[];
+    serviceMenu?: BarberServiceItem[];
     position: string;
     workingDays: DayKey[];
     completeOnboarding?: boolean;
@@ -1636,9 +1642,21 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const safePortfolio = updates.portfolioImages
         .filter((img) => typeof img === 'string' && img.length <= 120000)
         .slice(0, 6);
-      const safeSkills = (updates.skills.length > 0 ? updates.skills : ['Haircut']).slice(0, 15);
+      const safeServiceMenu = updates.serviceMenu
+        ? sanitizeServiceMenu(updates.serviceMenu)
+        : undefined;
+      const derivedSkills =
+        safeServiceMenu && safeServiceMenu.length > 0
+          ? safeServiceMenu.map((s) => s.name).slice(0, 15)
+          : (updates.skills.length > 0 ? updates.skills : ['Haircut']).slice(0, 15);
+      const safeSkills = derivedSkills;
       const safeDays = updates.workingDays.slice(0, 7);
-      const rateQar = Math.min(100000, Math.max(0, Number(updates.rateQar) || 0));
+      const rateQar =
+        Number(updates.rateQar) > 0
+          ? Math.min(100000, Math.max(0, Number(updates.rateQar)))
+          : safeServiceMenu && safeServiceMenu.length > 0
+          ? Math.min(...safeServiceMenu.map((s) => s.price))
+          : 0;
       const yearsExp = Math.min(80, Math.max(0, Number(updates.yearsExperience) || 0));
 
       if (!pubSnap.exists()) {
@@ -1656,6 +1674,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             bio: updates.bio.trim().slice(0, 1000),
             yearsExperience: yearsExp,
             skills: safeSkills,
+            serviceMenu: safeServiceMenu,
             position: (updates.position.trim() || 'Barber').slice(0, 80),
             workingDays: safeDays,
             approvalStatus: 'pending',
@@ -1680,6 +1699,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             bio: updates.bio.trim().slice(0, 1000),
             yearsExperience: yearsExp,
             skills: safeSkills,
+            serviceMenu: safeServiceMenu,
             position: (updates.position.trim() || 'Barber').slice(0, 80),
             workingDays: safeDays,
             profileCompleted: true,
@@ -1829,9 +1849,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     if (!barber) {
       return { ok: false, error: 'Selected barber is not currently available.' };
     }
-    const service = effectiveServices.find((s) => s.id === input.serviceId);
+    const barberServices = getBarberServices(barber, effectiveServices);
+    const service = barberServices.find((s) => s.id === input.serviceId);
     if (!service) {
-      return { ok: false, error: 'Selected service is no longer available.' };
+      return { ok: false, error: 'Selected service is no longer offered by this barber.' };
     }
 
     const slotId = makeSlotId(input.barberId, input.date, input.timeSlot);

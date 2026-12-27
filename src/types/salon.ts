@@ -63,6 +63,13 @@ export interface UserAccount {
   createdAt: string;
 }
 
+export interface BarberServiceItem {
+  id: string;
+  name: string;
+  price: number; // QAR
+  durationMinutes: number;
+}
+
 export interface BarberProfile {
   id: string; // matches userId
   userId: string;
@@ -73,12 +80,13 @@ export interface BarberProfile {
   qid: string; // Qatar ID — PRIVATE (Admin & barber only)
   dateOfBirth: string; // YYYY-MM-DD — PRIVATE (Admin & barber only)
   nationality: string; // PRIVATE (Admin & barber only)
-  rateQar: number; // Barber's own charge fee in Qatari Riyal (QAR)
+  rateQar: number; // Barber's own base charge fee in Qatari Riyal (QAR)
   avatarUrl?: string;
   portfolioImages: string[]; // Sample work photos uploaded by barber
   bio: string;
   yearsExperience: number;
   skills: string[];
+  serviceMenu?: BarberServiceItem[]; // Barber's own selected services & QAR prices
   position: string;
   workingDays: DayKey[];
   approvalStatus: BarberApprovalStatus;

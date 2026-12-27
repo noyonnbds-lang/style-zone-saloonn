@@ -22,6 +22,7 @@ import {
   formatHoursSummary,
   formatTime12Hour,
 } from '../../utils/schedule';
+import { buildServiceCatalog, getBarberServices } from '../../utils/barberServices';
 import { BrandLogo } from '../shared/BrandLogo';
 import { MediaFallback } from '../shared/MediaFallback';
 
@@ -72,9 +73,9 @@ export const HomePage: React.FC = () => {
     });
   }, [approvedBarbers, searchQuery, genderFilter]);
 
-  const activeServices = useMemo(
-    () => services.filter((s) => s.isActive),
-    [services]
+  const serviceCatalog = useMemo(
+    () => buildServiceCatalog(approvedBarbers, services),
+    [approvedBarbers, services]
   );
 
   const handleGoToPortal = () => {
@@ -436,7 +437,35 @@ export const HomePage: React.FC = () => {
                     </div>
                   )}
 
-                  <div className="mt-5 flex-1 space-y-1.5 border-t border-black/10 pt-4 text-xs text-black/65">
+                  {(() => {
+                    const offered = getBarberServices(barber, services);
+                    if (offered.length === 0) return null;
+                    return (
+                      <div className="mt-4 space-y-1 border-t border-black/10 pt-3">
+                        <p className="text-[11px] font-semibold text-black/50">
+                          Services &amp; Price (QAR)
+                        </p>
+                        {offered.slice(0, 4).map((svc) => (
+                          <div
+                            key={svc.id}
+                            className="flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="truncate text-[#0D0D0F]">{svc.name}</span>
+                            <span className="shrink-0 font-mono font-semibold text-[#061C5C] tabular-nums">
+                              {svc.price} QAR
+                            </span>
+                          </div>
+                        ))}
+                        {offered.length > 4 && (
+                          <p className="text-[11px] text-black/45">
+                            +{offered.length - 4} more services when booking
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
+
+                  <div className="mt-4 flex-1 space-y-1.5 border-t border-black/10 pt-4 text-xs text-black/65">
                     <div className="flex items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 text-black/50">
                         <Calendar className="h-3.5 w-3.5" />
@@ -498,57 +527,80 @@ export const HomePage: React.FC = () => {
             </button>
           </div>
 
-          {activeServices.length === 0 ? (
+          {serviceCatalog.length === 0 ? (
             <div className="mt-10 border border-dashed border-white/20 bg-[#16161A] px-6 py-14 text-center">
               <Scissors className="mx-auto h-7 w-7 text-[#F5C518]/60" />
               <p className="mt-3 font-display text-xl font-semibold text-white">
                 Services menu is being updated
               </p>
               <p className="mx-auto mt-1.5 max-w-md text-xs text-white/65">
-                Our salon services and QAR prices will appear here once published by Admin.
+                Services and QAR prices will appear here as barbers configure their profiles.
               </p>
             </div>
           ) : (
           <div className="mt-10 grid gap-6 md:grid-cols-2 lg:grid-cols-3">
-            {activeServices.map((service) => (
-              <div
-                key={service.id}
-                className="flex flex-col border border-white/12 bg-[#16161A]"
-              >
-                <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
-                  <MediaFallback
-                    src={service.imageUrl}
-                    alt={service.name}
-                    label={service.name}
-                    variant="service"
-                    className="h-full w-full object-cover"
-                  />
-                </div>
-                <div className="flex flex-1 flex-col p-6">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <h3 className="font-display text-xl font-semibold text-white">
-                      {service.name}
-                    </h3>
-                    <span className="font-mono text-base font-semibold text-[#F5C518] tabular-nums">
-                      {service.price} QAR
-                    </span>
+            {serviceCatalog.map((entry) => {
+              const priceLabel =
+                entry.minPrice === entry.maxPrice
+                  ? `${entry.minPrice} QAR`
+                  : `${entry.minPrice}–${entry.maxPrice} QAR`;
+              return (
+                <div
+                  key={entry.key}
+                  className="flex flex-col border border-white/12 bg-[#16161A]"
+                >
+                  {entry.imageUrl && (
+                    <div className="aspect-[16/10] w-full overflow-hidden bg-[#0D0D0F]">
+                      <MediaFallback
+                        src={entry.imageUrl}
+                        alt={entry.name}
+                        label={entry.name}
+                        variant="service"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-1 flex-col p-6">
+                    <div className="flex items-baseline justify-between gap-3">
+                      <h3 className="font-display text-xl font-semibold text-white">
+                        {entry.name}
+                      </h3>
+                      <span className="shrink-0 font-mono text-base font-semibold text-[#F5C518] tabular-nums">
+                        {priceLabel}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-white/55">
+                      {entry.category} · <span className="font-mono tabular-nums">{entry.durationMinutes} min</span>
+                    </p>
+                    <p className="mt-3 flex-1 text-sm leading-relaxed text-white/75">
+                      {entry.description}
+                    </p>
+                    {entry.providers.length > 0 && (
+                      <div className="mt-3 space-y-1 border-t border-white/10 pt-3 text-xs">
+                        {entry.providers.map((p) => (
+                          <div
+                            key={`${entry.key}-${p.barberId}`}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span className="truncate text-white/80">{p.barberName}</span>
+                            <span className="shrink-0 font-mono font-semibold text-[#F5C518] tabular-nums">
+                              {p.price} QAR
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                    <button
+                      onClick={() => jumpToBooking(entry.primaryBarberId, entry.serviceId)}
+                      className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#F5C518] hover:text-white"
+                    >
+                      <span>Book {entry.name}</span>
+                      <ArrowRight className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                  <p className="mt-1 text-xs text-white/55">
-                    {service.category} · <span className="font-mono tabular-nums">{service.durationMinutes} min</span>
-                  </p>
-                  <p className="mt-3 flex-1 text-sm leading-relaxed text-white/75">
-                    {service.description}
-                  </p>
-                  <button
-                    onClick={() => jumpToBooking(undefined, service.id)}
-                    className="mt-5 inline-flex items-center gap-1.5 text-xs font-semibold text-[#F5C518] hover:text-white"
-                  >
-                    <span>Book {service.name}</span>
-                    <ArrowRight className="h-3.5 w-3.5" />
-                  </button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
           )}
         </div>

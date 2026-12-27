@@ -19,6 +19,7 @@ import {
   getDayKeyFromISO,
   getTodayISO,
 } from '../../utils/schedule';
+import { getBarberServices } from '../../utils/barberServices';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
 
@@ -58,10 +59,6 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       ),
     [barbers]
   );
-  const activeServices = useMemo(
-    () => services.filter((s) => s.isActive),
-    [services]
-  );
 
   // Convert PII-free live booking_slots into slot-check records for getAvailableSlots
   const liveSlotLocks = useMemo<Appointment[]>(
@@ -95,7 +92,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     initialBarberId || approvedBarbers[0]?.id || ''
   );
   const [selectedServiceId, setSelectedServiceId] = useState<string>(
-    initialServiceId || activeServices[0]?.id || ''
+    initialServiceId || ''
   );
   const [selectedDate, setSelectedDate] = useState<string>(addDaysISO(getTodayISO(), 1));
   const [selectedTimeSlot, setSelectedTimeSlot] = useState<string>('');
@@ -116,12 +113,27 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     } else if (!selectedBarberId && approvedBarbers[0]) {
       setSelectedBarberId(approvedBarbers[0].id);
     }
-    if (initialServiceId && activeServices.some((s) => s.id === initialServiceId)) {
-      setSelectedServiceId(initialServiceId);
-    } else if (!selectedServiceId && activeServices[0]) {
-      setSelectedServiceId(activeServices[0].id);
+  }, [initialBarberId, approvedBarbers, selectedBarberId]);
+
+  const selectedBarber = approvedBarbers.find((b) => b.id === selectedBarberId);
+  const barberServices = useMemo(
+    () => getBarberServices(selectedBarber, services),
+    [selectedBarber, services]
+  );
+
+  useEffect(() => {
+    if (barberServices.length === 0) {
+      if (selectedServiceId) setSelectedServiceId('');
+      return;
     }
-  }, [initialBarberId, initialServiceId, approvedBarbers, activeServices, selectedBarberId, selectedServiceId]);
+    if (initialServiceId && barberServices.some((s) => s.id === initialServiceId)) {
+      if (!selectedServiceId) setSelectedServiceId(initialServiceId);
+      return;
+    }
+    if (!barberServices.some((s) => s.id === selectedServiceId)) {
+      setSelectedServiceId(barberServices[0].id);
+    }
+  }, [initialServiceId, barberServices, selectedServiceId]);
 
   useEffect(() => {
     if (!customerName && (currentCustomer?.fullName || currentUser?.fullName)) {
@@ -132,8 +144,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     }
   }, [currentCustomer, currentUser, customerName, customerPhone]);
 
-  const selectedBarber = approvedBarbers.find((b) => b.id === selectedBarberId);
-  const selectedService = activeServices.find((s) => s.id === selectedServiceId);
+  const selectedService = barberServices.find((s) => s.id === selectedServiceId);
   const barberSchedule = selectedBarberId ? schedules[selectedBarberId] : undefined;
 
   const availableSlots = useMemo(() => {
@@ -383,37 +394,40 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               )}
 
               <div className="pt-2">
-                <label className="mb-2 block text-xs font-semibold text-[#0D0D0F]">
-                  Select Service
-                </label>
-                {activeServices.length === 0 ? (
+                <div className="mb-2 flex items-baseline justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#0D0D0F]">
+                    Select Service{selectedBarber ? ` from ${selectedBarber.fullName}` : ''}
+                  </label>
+                  <span className="font-mono text-[11px] text-black/50">Prices in QAR</span>
+                </div>
+                {barberServices.length === 0 ? (
                   <div className="border border-dashed border-black/20 bg-[#F7F7F5] px-5 py-6 text-center">
                     <p className="text-sm font-semibold text-[#0D0D0F]">
-                      No services published yet
+                      No services configured for this barber yet
                     </p>
                     <p className="mt-1 text-xs text-black/60">
-                      Ask the salon Admin to add services or load starter services in QAR.
+                      This barber can select their services and QAR prices under Barber Portal → My Profile.
                     </p>
                   </div>
                 ) : (
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {activeServices.map((svc) => {
+                    {barberServices.map((svc) => {
                       const active = svc.id === selectedServiceId;
                       return (
                         <button
                           key={svc.id}
                           type="button"
                           onClick={() => setSelectedServiceId(svc.id)}
-                          className={`flex items-center justify-between border px-4 py-3 text-left text-sm transition-colors ${
+                          className={`flex items-center justify-between gap-2 border px-4 py-3 text-left text-sm transition-colors ${
                             active
                               ? 'border-[#0D0D0F] bg-[#0D0D0F] text-white'
                               : 'border-black/15 bg-white text-[#0D0D0F] hover:border-[#B8924A]'
                           }`}
                         >
-                          <span className="font-medium">{svc.name}</span>
+                          <span className="truncate font-medium">{svc.name}</span>
                           <span
-                            className={`font-mono text-xs tabular-nums ${
-                              active ? 'text-[#D4B06A]' : 'text-black/60'
+                            className={`shrink-0 font-mono text-xs tabular-nums ${
+                              active ? 'text-[#D4B06A]' : 'text-[#061C5C] font-semibold'
                             }`}
                           >
                             {svc.price} QAR · {svc.durationMinutes}m
@@ -717,7 +731,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
               <button
                 type="button"
                 disabled={
-                  step === 1 && (approvedBarbers.length === 0 || activeServices.length === 0)
+                  step === 1 && (approvedBarbers.length === 0 || barberServices.length === 0)
                 }
                 onClick={() => {
                   setError('');

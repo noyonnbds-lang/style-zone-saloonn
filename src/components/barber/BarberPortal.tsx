@@ -6,19 +6,20 @@ import {
   ClipboardList,
   History,
   Settings,
-  Check,
   Upload,
   Lock,
   Trash2,
 } from 'lucide-react';
-import { AVAILABLE_SKILLS, NATIONALITIES } from '../../data/seedData';
+import { NATIONALITIES } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
-import { DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
+import { BarberServiceItem, DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
+import { getInitialServiceMenuForForm } from '../../utils/barberServices';
 import { compressImageFile } from '../../utils/image';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
 import { ScheduleManager } from './ScheduleManager';
+import { ServiceMenuEditor } from './ServiceMenuEditor';
 import {
   formatDateDisplay,
   formatTime12Hour,
@@ -60,7 +61,9 @@ export const BarberPortal: React.FC = () => {
     String(currentBarber?.yearsExperience ?? 1)
   );
   const [position, setPosition] = useState(currentBarber?.position || '');
-  const [skills, setSkills] = useState<string[]>(currentBarber?.skills || []);
+  const [serviceMenu, setServiceMenu] = useState<BarberServiceItem[]>(() =>
+    getInitialServiceMenuForForm(currentBarber)
+  );
   const [workingDays, setWorkingDays] = useState<DayKey[]>(
     currentBarber?.workingDays || []
   );
@@ -83,7 +86,7 @@ export const BarberPortal: React.FC = () => {
     setBio(currentBarber.bio || '');
     setYearsExperience(String(currentBarber.yearsExperience ?? 1));
     setPosition(currentBarber.position || '');
-    setSkills(currentBarber.skills || []);
+    setServiceMenu(getInitialServiceMenuForForm(currentBarber));
     setWorkingDays(currentBarber.workingDays || []);
     setAvatarUrl(currentBarber.avatarUrl || '');
     setPortfolioImages(currentBarber.portfolioImages || []);
@@ -137,12 +140,6 @@ export const BarberPortal: React.FC = () => {
     { id: 'history', label: 'Booking History', icon: History },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
-
-  const toggleSkill = (skill: string) => {
-    setSkills((prev) =>
-      prev.includes(skill) ? prev.filter((s) => s !== skill) : [...prev, skill]
-    );
-  };
 
   const toggleDay = (day: DayKey) => {
     setWorkingDays((prev) =>
@@ -372,7 +369,8 @@ export const BarberPortal: React.FC = () => {
               portfolioImages,
               bio,
               yearsExperience: Number(yearsExperience) || 0,
-              skills,
+              skills: serviceMenu.map((s) => s.name),
+              serviceMenu,
               position,
               workingDays,
             });
@@ -581,29 +579,11 @@ export const BarberPortal: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label className="mb-2 block text-xs font-medium">Skills</label>
-            <div className="flex flex-wrap gap-2">
-              {AVAILABLE_SKILLS.map((skill) => {
-                const selected = skills.includes(skill);
-                return (
-                  <button
-                    key={skill}
-                    type="button"
-                    onClick={() => toggleSkill(skill)}
-                    className={`inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium ${
-                      selected
-                        ? 'border-[#061C5C] bg-[#061C5C] text-white'
-                        : 'border-black/20 bg-white text-black/70'
-                    }`}
-                  >
-                    {selected && <Check className="h-3 w-3 text-[#F5C518]" />}
-                    <span>{skill}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <ServiceMenuEditor
+            value={serviceMenu}
+            defaultRateQar={Number(rateQar) || 30}
+            onChange={setServiceMenu}
+          />
 
           <div>
             <label className="mb-2 block text-xs font-medium">Working Days</label>

@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Upload, Check, Lock, Trash2 } from 'lucide-react';
-import { AVAILABLE_SKILLS, NATIONALITIES } from '../../data/seedData';
+import { Upload, Lock, Trash2 } from 'lucide-react';
+import { NATIONALITIES } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
-import { DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
+import { BarberServiceItem, DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
+import { getInitialServiceMenuForForm } from '../../utils/barberServices';
 import { compressImageFile } from '../../utils/image';
 import { MediaFallback } from '../shared/MediaFallback';
+import { ServiceMenuEditor } from './../barber/ServiceMenuEditor';
 
 export const BarberOnboarding: React.FC = () => {
   const { currentBarber, saveBarberProfile, logout } = useSalon();
@@ -21,8 +23,8 @@ export const BarberOnboarding: React.FC = () => {
     String(currentBarber?.yearsExperience ?? 3)
   );
   const [position, setPosition] = useState(currentBarber?.position || 'Barber');
-  const [skills, setSkills] = useState<string[]>(
-    currentBarber?.skills?.length ? currentBarber.skills : ['Haircut', 'Beard Trim']
+  const [serviceMenu, setServiceMenu] = useState<BarberServiceItem[]>(() =>
+    getInitialServiceMenuForForm(currentBarber)
   );
   const [workingDays, setWorkingDays] = useState<DayKey[]>(
     currentBarber?.workingDays?.length
@@ -46,15 +48,12 @@ export const BarberOnboarding: React.FC = () => {
     if (currentBarber.portfolioImages?.length && portfolioImages.length === 0) {
       setPortfolioImages(currentBarber.portfolioImages);
     }
+    if (currentBarber.serviceMenu?.length || currentBarber.skills?.length) {
+      setServiceMenu(getInitialServiceMenuForForm(currentBarber));
+    }
   }, [currentBarber?.id, currentBarber?.updatedAt]);
 
   if (!currentBarber) return null;
-
-  const toggleSkill = (skill: string) => {
-    setSkills((prev) =>
-      prev.includes(skill) ? prev.filter((s) => s !== skill) : [...prev, skill]
-    );
-  };
 
   const toggleDay = (day: DayKey) => {
     setWorkingDays((prev) =>
@@ -104,6 +103,11 @@ export const BarberOnboarding: React.FC = () => {
       return;
     }
 
+    if (serviceMenu.length === 0) {
+      setError('Select at least one service and set its price in QAR.');
+      return;
+    }
+
     setSubmitting(true);
     const res = await saveBarberProfile({
       fullName,
@@ -117,7 +121,8 @@ export const BarberOnboarding: React.FC = () => {
       portfolioImages,
       bio,
       yearsExperience: Number(yearsExperience) || 1,
-      skills,
+      skills: serviceMenu.map((s) => s.name),
+      serviceMenu,
       position,
       workingDays,
       completeOnboarding: true,
@@ -368,29 +373,11 @@ export const BarberOnboarding: React.FC = () => {
             />
           </div>
 
-          <div>
-            <label className="mb-2 block text-xs font-medium">Skills</label>
-            <div className="flex flex-wrap gap-2">
-              {AVAILABLE_SKILLS.map((skill) => {
-                const selected = skills.includes(skill);
-                return (
-                  <button
-                    key={skill}
-                    type="button"
-                    onClick={() => toggleSkill(skill)}
-                    className={`inline-flex items-center gap-1.5 border px-3 py-1.5 text-xs font-medium ${
-                      selected
-                        ? 'border-[#061C5C] bg-[#061C5C] text-white'
-                        : 'border-black/20 bg-white text-black/70'
-                    }`}
-                  >
-                    {selected && <Check className="h-3 w-3 text-[#F5C518]" />}
-                    <span>{skill}</span>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+          <ServiceMenuEditor
+            value={serviceMenu}
+            defaultRateQar={Number(rateQar) || 30}
+            onChange={setServiceMenu}
+          />
 
           <div>
             <label className="mb-2 block text-xs font-medium">Working Days</label>
