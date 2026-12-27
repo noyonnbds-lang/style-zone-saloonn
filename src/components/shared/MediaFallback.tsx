@@ -5,8 +5,9 @@ interface MediaFallbackProps {
   src?: string;
   alt: string;
   className?: string;
-  variant?: 'barber' | 'service' | 'hero';
+  variant?: 'barber' | 'customer' | 'service' | 'hero';
   label?: string;
+  compact?: boolean;
 }
 
 export const MediaFallback: React.FC<MediaFallbackProps> = ({
@@ -15,6 +16,7 @@ export const MediaFallback: React.FC<MediaFallbackProps> = ({
   className = '',
   variant = 'service',
   label,
+  compact = false,
 }) => {
   const [failed, setFailed] = useState(false);
 
@@ -26,13 +28,25 @@ export const MediaFallback: React.FC<MediaFallbackProps> = ({
       .map((w) => w[0]?.toUpperCase())
       .join('');
 
+    if (compact) {
+      return (
+        <div
+          role="img"
+          aria-label={alt}
+          className={`flex items-center justify-center bg-[#061C5C] text-xs font-semibold text-[#F5C518] select-none ${className}`}
+        >
+          {initials || <User className="h-4 w-4" />}
+        </div>
+      );
+    }
+
     return (
       <div
         role="img"
         aria-label={alt}
         className={`flex flex-col items-center justify-center bg-gradient-to-br from-[#16161A] via-[#0D0D0F] to-[#231F18] text-[#D4B06A] select-none ${className}`}
       >
-        {variant === 'barber' ? (
+        {variant === 'barber' || variant === 'customer' ? (
           <div className="flex flex-col items-center gap-2">
             <div className="flex h-14 w-14 items-center justify-center rounded-full border border-[#B8924A]/40 bg-[#B8924A]/10 font-display text-xl text-[#D4B06A]">
               {initials || <User className="h-6 w-6" />}

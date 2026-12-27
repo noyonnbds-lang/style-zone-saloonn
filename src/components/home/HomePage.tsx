@@ -52,7 +52,10 @@ export const HomePage: React.FC = () => {
   const [contactSent, setContactSent] = useState(false);
 
   const approvedBarbers = useMemo(
-    () => barbers.filter((b) => b.approvalStatus === 'approved' && b.isActive),
+    () =>
+      barbers.filter(
+        (b) => b.approvalStatus === 'approved' && b.profileCompleted && b.isActive
+      ),
     [barbers]
   );
 

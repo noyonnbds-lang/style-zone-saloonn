@@ -196,6 +196,8 @@ interface SalonContextValue {
 
   authReady: boolean;
   cloudAdminConnected: boolean;
+  cloudLoading: boolean;
+  cloudError: string | null;
 
   users: UserAccount[];
   barbers: BarberProfile[];
@@ -253,7 +255,7 @@ interface SalonContextValue {
     fullName?: string;
     phone?: string;
   }) => Promise<ActionResult>;
-  loginAdminPassword: (email: string, password: string) => ActionResult;
+  loginAdminPassword: (email: string, password: string) => Promise<ActionResult>;
   loginAdminWithGoogle: () => Promise<ActionResult>;
   logout: () => void;
 
@@ -352,7 +354,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     phone?: string;
   }>({});
   const [activeRole, setActiveRole] = useState<UserRole | null>(() => getSavedIntent());
-  const [localAdminMode, setLocalAdminMode] = useState(false);
+  const [isAdminDocVerified, setIsAdminDocVerified] = useState(false);
+  const [cloudLoading, setCloudLoading] = useState(false);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   const [sheetsAccessToken, setSheetsAccessToken] = useState<string | null>(null);
 
   // Live Firestore collections
@@ -376,10 +380,22 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   const [spreadsheetUrl, setSpreadsheetUrl] = useState<string | null>(null);
   const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
 
+  const checkIsAdminUser = async (user: User): Promise<boolean> => {
+    if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+      return true;
+    }
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', user.uid));
+      return adminSnap.exists();
+    } catch {
+      return false;
+    }
+  };
+
   const isVerifiedAdminUser = Boolean(
     firebaseUser &&
-      firebaseUser.email?.toLowerCase() === ADMIN_EMAIL &&
-      firebaseUser.emailVerified
+      ((firebaseUser.email?.toLowerCase() === ADMIN_EMAIL && firebaseUser.emailVerified) ||
+        isAdminDocVerified)
   );
   const cloudAdminConnected = isVerifiedAdminUser && activeRole === 'admin';
 
@@ -397,6 +413,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       setFirebaseUser(user);
       setSheetsAccessToken(getCachedAccessToken());
       if (!user) {
+        setIsAdminDocVerified(false);
         setActiveRole(null);
         saveIntent(null);
         setOwnPublicBarber(null);
@@ -408,15 +425,34 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         setAppointments([]);
         setNotifications([]);
         setContactMessages([]);
+        setCloudLoading(false);
+        setCloudError(null);
         setAuthReady(true);
         return;
       }
 
-      // Restore role cleanly if user refreshed the page
+      const adminOk = await checkIsAdminUser(user);
+      setIsAdminDocVerified(adminOk);
+
+      // Restore role cleanly if user refreshed the page (never grant 'admin' without verification)
       const intent = getSavedIntent();
-      if (intent) {
+      if (intent === 'admin') {
+        if (adminOk) {
+          setActiveRole('admin');
+        } else {
+          try {
+            const bSnap = await getDoc(doc(db, 'barbers_private', user.uid));
+            const fallbackRole: UserRole = bSnap.exists() ? 'barber' : 'customer';
+            setActiveRole(fallbackRole);
+            saveIntent(fallbackRole);
+          } catch {
+            setActiveRole('customer');
+            saveIntent('customer');
+          }
+        }
+      } else if (intent === 'barber' || intent === 'customer') {
         setActiveRole(intent);
-      } else if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+      } else if (adminOk) {
         setActiveRole('admin');
         saveIntent('admin');
       } else {
@@ -431,6 +467,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
           }
         } catch {
           setActiveRole('customer');
+          saveIntent('customer');
         }
       }
       setAuthReady(true);
@@ -553,35 +590,57 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     const unsubs: (() => void)[] = [];
 
     if (activeRole === 'admin' && isVerifiedAdminUser) {
+      setCloudLoading(true);
+      setCloudError(null);
+      const pendingKeys = new Set([
+        'barbers_public',
+        'barbers_private',
+        'customers',
+        'appointments',
+      ]);
+      const markDone = (key: string) => {
+        pendingKeys.delete(key);
+        if (pendingKeys.size === 0) setCloudLoading(false);
+      };
+      const recordAdminError = (colName: string, err: unknown) => {
+        const msg =
+          err instanceof Error ? err.message : 'Unable to read from Firestore.';
+        console.error(`Admin listener error (${colName}):`, err);
+        setCloudError(`Firestore error while loading ${colName}: ${msg}`);
+        markDone(colName);
+      };
+
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'barbers_public'), limit(100)),
+          query(collection(db, 'barbers_public'), limit(200)),
           (snap) => {
             setAdminPublicBarbers(
               snap.docs.map((d) => mapPublicBarberDoc(d.id, d.data()))
             );
+            markDone('barbers_public');
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'barbers_public')
+          (err) => recordAdminError('barbers_public', err)
         )
       );
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'barbers_private'), limit(100)),
+          query(collection(db, 'barbers_private'), limit(200)),
           (snap) => {
             const map: Record<string, BarberPrivateData> = {};
             snap.docs.forEach((d) => {
               map[d.id] = mapPrivateBarberDoc(d.data());
             });
             setPrivateBarberMap(map);
+            markDone('barbers_private');
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'barbers_private')
+          (err) => recordAdminError('barbers_private', err)
         )
       );
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'customers'), limit(200)),
+          query(collection(db, 'customers'), limit(300)),
           (snap) => {
             const list: CustomerProfile[] = snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -597,15 +656,17 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
                 updatedAt: toIso(d.updatedAt),
               };
             });
+            list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setCustomers(list);
+            markDone('customers');
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'customers')
+          (err) => recordAdminError('customers', err)
         )
       );
 
       unsubs.push(
         onSnapshot(
-          query(collection(db, 'appointments'), limit(200)),
+          query(collection(db, 'appointments'), limit(300)),
           (snap) => {
             const list: Appointment[] = snap.docs.map((docSnap) => {
               const d = docSnap.data();
@@ -634,8 +695,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             });
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setAppointments(list);
+            markDone('appointments');
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'appointments')
+          (err) => recordAdminError('appointments', err)
         )
       );
 
@@ -664,7 +726,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setNotifications(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'notifications')
+          (err) => console.error('Admin notifications listener error:', err)
         )
       );
 
@@ -687,7 +749,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setContactMessages(list);
           },
-          (err) => handleFirestoreError(err, OperationType.LIST, 'contact_messages')
+          (err) => console.error('Contact messages listener error:', err)
         )
       );
 
@@ -983,18 +1045,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [activeRole, firebaseUser, ownCustomer]);
 
   const currentUser = useMemo<UserAccount | null>(() => {
-    if (localAdminMode && !cloudAdminConnected) {
-      return {
-        id: 'admin-owner',
-        email: ADMIN_EMAIL,
-        role: 'admin',
-        fullName: 'Noyon (Admin)',
-        phone: '+974 5000 0100',
-        gender: 'Male',
-        authProvider: 'email',
-        createdAt: new Date().toISOString(),
-      };
-    }
     if (!firebaseUser || !activeRole) return null;
     if (activeRole === 'admin' && isVerifiedAdminUser) {
       return {
@@ -1005,7 +1055,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         phone: '+974 5000 0100',
         gender: 'Male',
         avatarUrl: firebaseUser.photoURL || undefined,
-        authProvider: 'google',
+        authProvider: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : 'email',
         createdAt: new Date().toISOString(),
       };
     }
@@ -1018,7 +1070,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         phone: currentBarber?.phone || '',
         gender: currentBarber?.gender || 'Male',
         avatarUrl: currentBarber?.avatarUrl || firebaseUser.photoURL || undefined,
-        authProvider: 'google',
+        authProvider: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : 'email',
         createdAt: currentBarber?.createdAt || new Date().toISOString(),
       };
     }
@@ -1031,20 +1085,14 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         phone: currentCustomer?.phone || '',
         gender: currentCustomer?.gender || 'Male',
         avatarUrl: currentCustomer?.avatarUrl || firebaseUser.photoURL || undefined,
-        authProvider: 'google',
+        authProvider: firebaseUser.providerData.some((p) => p.providerId === 'google.com')
+          ? 'google'
+          : 'email',
         createdAt: currentCustomer?.createdAt || new Date().toISOString(),
       };
     }
     return null;
-  }, [
-    localAdminMode,
-    cloudAdminConnected,
-    firebaseUser,
-    activeRole,
-    isVerifiedAdminUser,
-    currentBarber,
-    currentCustomer,
-  ]);
+  }, [firebaseUser, activeRole, isVerifiedAdminUser, currentBarber, currentCustomer]);
 
   // Display services (fallback to starter services only on public Homepage read if DB empty)
   const effectiveServices = services;
@@ -1100,10 +1148,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     try {
       const { user, accessToken } = await signInWithGoogleSheets();
       setSheetsAccessToken(accessToken);
-      if (user.email?.toLowerCase() === ADMIN_EMAIL && user.emailVerified) {
+      const adminOk = await checkIsAdminUser(user);
+      setIsAdminDocVerified(adminOk);
+      if (adminOk) {
         setActiveRole('admin');
         saveIntent('admin');
-        setLocalAdminMode(false);
       }
       showToast(`Connected Google Sheets as ${user.email}.`);
       return { ok: true };
@@ -1117,20 +1166,22 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   const loginAdminWithGoogle = async (): Promise<ActionResult> => {
     try {
       const { user, accessToken } = await signInWithGoogleSheets();
-      const email = (user.email || '').toLowerCase();
-      if (email !== ADMIN_EMAIL) {
+      const adminOk = await checkIsAdminUser(user);
+      if (!adminOk) {
+        await signOutGoogle().catch(() => {});
+        setIsAdminDocVerified(false);
         return {
           ok: false,
-          error: `Access denied. Only owner account (${ADMIN_EMAIL}) can open Admin Console.`,
+          error: `Access denied. Only authorized admin accounts (owner: ${ADMIN_EMAIL} or accounts registered in /admins) can access the Admin Dashboard.`,
         };
       }
+      setIsAdminDocVerified(true);
       setSheetsAccessToken(accessToken);
       setActiveRole('admin');
       saveIntent('admin');
-      setLocalAdminMode(false);
       closeAuthModal();
       setRoute('admin');
-      showToast(`Signed in as Admin (${user.email}). Live cloud database connected.`);
+      showToast(`Signed in as Admin (${user.email}). Live Firestore connected.`);
       return { ok: true };
     } catch (err) {
       const msg =
@@ -1257,7 +1308,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const user = await signInWithIdentifierPassword(identifier, password);
       setActiveRole('customer');
       saveIntent('customer');
-      setLocalAdminMode(false);
       closeAuthModal();
       setRoute('customer');
       showToast(`Welcome back, ${user.displayName || 'Customer'}!`);
@@ -1283,7 +1333,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         setActiveRole('customer');
         saveIntent('customer');
-        setLocalAdminMode(false);
 
         const realPhone = reg.isPhone ? reg.displayPhone : (phone?.trim() || '');
         await setDoc(doc(db, 'customers', reg.user.uid), {
@@ -1319,7 +1368,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const user = await signInWithGoogleAccount();
       setActiveRole('customer');
       saveIntent('customer');
-      setLocalAdminMode(false);
 
       const custRef = doc(db, 'customers', user.uid);
       const snap = await getDoc(custRef);
@@ -1361,7 +1409,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const user = await signInWithIdentifierPassword(identifier, password);
       setActiveRole('barber');
       saveIntent('barber');
-      setLocalAdminMode(false);
 
       const privSnap = await getDoc(doc(db, 'barbers_private', user.uid));
       closeAuthModal();
@@ -1394,7 +1441,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         );
         setActiveRole('barber');
         saveIntent('barber');
-        setLocalAdminMode(false);
         setBarberDraftPrefill({
           fullName: fullName.trim(),
           phone: reg.isPhone ? reg.displayPhone : (phone?.trim() || ''),
@@ -1420,7 +1466,6 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       const user = await signInWithGoogleAccount();
       setActiveRole('barber');
       saveIntent('barber');
-      setLocalAdminMode(false);
 
       const privSnap = await getDoc(doc(db, 'barbers_private', user.uid));
       closeAuthModal();
@@ -1443,30 +1488,52 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  // --- Local fallback password check for Admin (prompts Google connect for live cloud access) ---
-  const loginAdminPassword = (emailRaw: string, password: string): ActionResult => {
+  // --- Real Firebase Auth Email/Password Sign-In for Authorized Admins ONLY ---
+  const loginAdminPassword = async (
+    emailRaw: string,
+    password: string
+  ): Promise<ActionResult> => {
     const email = emailRaw.trim().toLowerCase();
-    if (email !== ADMIN_EMAIL || password !== '224452') {
+    if (!email || !email.includes('@')) {
+      return { ok: false, error: 'Enter a valid admin email address.' };
+    }
+    try {
+      const user = await signInWithIdentifierPassword(email, password);
+      const adminOk = await checkIsAdminUser(user);
+      if (!adminOk) {
+        await signOutGoogle().catch(() => {});
+        setIsAdminDocVerified(false);
+        return {
+          ok: false,
+          error:
+            user.email?.toLowerCase() === ADMIN_EMAIL && !user.emailVerified
+              ? 'Email is not verified in Firebase yet. Sign in with Google as owner or add this user UID to the Firestore /admins collection.'
+              : `Access denied. Only authorized admin accounts (${ADMIN_EMAIL} or /admins/{uid}) can access the Admin Dashboard.`,
+        };
+      }
+      setIsAdminDocVerified(true);
+      setActiveRole('admin');
+      saveIntent('admin');
+      closeAuthModal();
+      setRoute('admin');
+      showToast(`Signed in as Admin (${user.email}). Live Firestore connected.`);
+      return { ok: true };
+    } catch (err) {
       return {
         ok: false,
-        error: `Invalid admin credentials. Owner email: ${ADMIN_EMAIL}`,
+        error: err instanceof Error ? err.message : 'Admin sign-in failed.',
       };
     }
-    setLocalAdminMode(true);
-    setActiveRole('admin');
-    saveIntent('admin');
-    closeAuthModal();
-    setRoute('admin');
-    showToast('Opened Admin Console. Click "Sign in with Google" inside to sync live cloud data.');
-    return { ok: true };
   };
 
   const logout = () => {
-    setLocalAdminMode(false);
+    setIsAdminDocVerified(false);
     setActiveRole(null);
     saveIntent(null);
     setPreselectedBarberId(null);
     setPreselectedServiceId(null);
+    setCloudError(null);
+    setCloudLoading(false);
     setRoute('home');
     void signOutGoogle().catch(() => {});
     showToast('You have been signed out.');
@@ -1718,7 +1785,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       return { ok: false, error: 'Sign in with Google as a Customer to book.' };
     }
     const barber = publicBarbers.find(
-      (b) => b.id === input.barberId && b.approvalStatus === 'approved' && b.isActive
+      (b) =>
+        b.id === input.barberId &&
+        b.approvalStatus === 'approved' &&
+        b.profileCompleted &&
+        b.isActive
     );
     if (!barber) {
       return { ok: false, error: 'Selected barber is not currently available.' };
@@ -1873,13 +1944,15 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     const releaseSlot = nextStatus === 'cancelled' || nextStatus === 'rejected';
 
     try {
+      const slotRef = doc(db, 'booking_slots', slotId);
+      const slotSnap = releaseSlot ? await getDoc(slotRef) : null;
       const batch = writeBatch(db);
       batch.update(doc(db, 'appointments', appointmentId), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      if (releaseSlot) {
-        batch.update(doc(db, 'booking_slots', slotId), {
+      if (releaseSlot && slotSnap?.exists()) {
+        batch.update(slotRef, {
           active: false,
           updatedAt: serverTimestamp(),
         });
@@ -1905,32 +1978,39 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast(`Appointment ${appt.id} updated to ${nextStatus}.`);
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `appointments/${appointmentId}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not update booking status.';
+      console.error('updateAppointmentStatus error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
-  // --- Admin: Accept / Reject Barber ---
+  // --- Admin: Approve / Reject Barber ---
   const setBarberApproval: SalonContextValue['setBarberApproval'] = async (
     barberId,
     status
   ) => {
     if (!cloudAdminConnected || !firebaseUser) {
-      return {
-        ok: false,
-        error: `Sign in with Google as Admin (${ADMIN_EMAIL}) to approve barbers live.`,
-      };
+      const error = 'Authorized Firebase Admin sign-in is required.';
+      showToast(error, 'error');
+      return { ok: false, error };
     }
     try {
+      const privRef = doc(db, 'barbers_private', barberId);
+      const privSnap = await getDoc(privRef);
       const batch = writeBatch(db);
       batch.update(doc(db, 'barbers_public', barberId), {
         approvalStatus: status,
         isActive: status === 'approved',
         updatedAt: serverTimestamp(),
       });
-      batch.update(doc(db, 'barbers_private', barberId), {
-        approvalStatus: status,
-        updatedAt: serverTimestamp(),
-      });
+      if (privSnap.exists()) {
+        batch.update(privRef, {
+          approvalStatus: status,
+          updatedAt: serverTimestamp(),
+        });
+      }
       const notifId = generateId('notif');
       batch.set(doc(db, 'notifications', notifId), {
         id: notifId,
@@ -1951,30 +2031,45 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       await batch.commit();
       showToast(
         status === 'approved'
-          ? 'Barber accepted! Now visible live to all customers.'
-          : 'Barber request rejected.'
+          ? 'Barber approved! Now visible live to all customers.'
+          : 'Barber rejected.'
       );
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `barbers_public/${barberId}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not update barber approval status.';
+      console.error('setBarberApproval error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
   const toggleBarberActive: SalonContextValue['toggleBarberActive'] = async (barberId) => {
     if (!cloudAdminConnected) {
-      return { ok: false, error: 'Admin Google Sign-In required.' };
+      const error = 'Authorized Firebase Admin sign-in is required.';
+      showToast(error, 'error');
+      return { ok: false, error };
     }
     const target = barbers.find((b) => b.id === barberId);
     if (!target) return { ok: false, error: 'Barber not found.' };
     try {
+      const nextActive = !target.isActive;
       await updateDoc(doc(db, 'barbers_public', barberId), {
-        isActive: !target.isActive,
+        isActive: nextActive,
         updatedAt: serverTimestamp(),
       });
-      showToast('Barber visibility updated live.');
+      showToast(
+        nextActive
+          ? `${target.fullName} reactivated and visible to customers.`
+          : `${target.fullName} suspended and hidden from customers.`
+      );
       return { ok: true };
     } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `barbers_public/${barberId}`);
+      const msg =
+        err instanceof Error ? err.message : 'Could not update barber active status.';
+      console.error('toggleBarberActive error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
     }
   };
 
@@ -2134,6 +2229,8 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     jumpToBooking,
     authReady,
     cloudAdminConnected,
+    cloudLoading,
+    cloudError,
     users: usersList,
     barbers,
     customers,

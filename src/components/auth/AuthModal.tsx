@@ -108,11 +108,13 @@ export const AuthModal: React.FC = () => {
     if (!res.ok) setError(res.error || 'Google Sign-In failed.');
   };
 
-  const handleAdminPasswordSubmit = (e: React.FormEvent) => {
+  const handleAdminPasswordSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
-    const res = loginAdminPassword(email, password);
-    if (!res.ok) setError(res.error || 'Invalid admin credentials.');
+    setBusy(true);
+    const res = await loginAdminPassword(email, password);
+    setBusy(false);
+    if (!res.ok) setError(res.error || 'Access denied. Invalid admin credentials.');
   };
 
   const handleAdminGoogle = async () => {
@@ -478,11 +480,15 @@ export const AuthModal: React.FC = () => {
                   </div>
                   <button
                     type="submit"
-                    className="flex w-full items-center justify-center gap-2 bg-[#061C5C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0D0D0F]"
+                    disabled={busy}
+                    className="flex w-full items-center justify-center gap-2 bg-[#061C5C] px-4 py-2.5 text-xs font-semibold text-white hover:bg-[#0D0D0F] disabled:opacity-60"
                   >
-                    <span>Sign In to Admin Console</span>
+                    <span>{busy ? 'Verifying admin access...' : 'Sign In to Admin Console'}</span>
                     <ArrowRight className="h-3.5 w-3.5" />
                   </button>
+                  <p className="text-center text-[11px] text-black/50">
+                    Protected by Firebase Auth &amp; Firestore security rules. Only verified owner or <span className="font-mono">/admins</span> accounts are allowed.
+                  </p>
                 </form>
               </div>
             </div>

@@ -14,7 +14,7 @@ import { AdminPortal } from './components/admin/AdminPortal';
 import { ToastBanner } from './components/shared/ToastBanner';
 
 const AppRouter: React.FC = () => {
-  const { route, currentUser, currentBarber } = useSalon();
+  const { route, currentUser, currentBarber, cloudAdminConnected } = useSalon();
 
   const renderView = () => {
     if (route === 'customer' && currentUser?.role === 'customer') {
@@ -29,7 +29,7 @@ const AppRouter: React.FC = () => {
       }
       return <BarberPortal />;
     }
-    if (route === 'admin' && currentUser?.role === 'admin') {
+    if (route === 'admin' && currentUser?.role === 'admin' && cloudAdminConnected) {
       return <AdminPortal />;
     }
     return <HomePage />;

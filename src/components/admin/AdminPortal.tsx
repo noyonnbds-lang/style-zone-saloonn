@@ -16,9 +16,15 @@ import {
   X,
   Lock,
   RefreshCw,
+  AlertTriangle,
+  Loader2,
+  PauseCircle,
+  PlayCircle,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react';
 import { useSalon } from '../../context/SalonContext';
-import { BarberProfile, SalonService } from '../../types/salon';
+import { AppointmentStatus, BarberProfile, SalonService } from '../../types/salon';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { GoogleSignInButton } from '../shared/GoogleSignInButton';
 import { MediaFallback } from '../shared/MediaFallback';
@@ -28,7 +34,6 @@ import {
   formatDateDisplay,
   formatHoursSummary,
   formatTime12Hour,
-  getTodayISO,
 } from '../../utils/schedule';
 
 type AdminTab =
@@ -39,6 +44,8 @@ type AdminTab =
   | 'services'
   | 'appointments'
   | 'messages';
+
+type BarberFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'suspended';
 
 export const AdminPortal: React.FC = () => {
   const {
@@ -57,7 +64,8 @@ export const AdminPortal: React.FC = () => {
     updateAppointmentStatus,
     seedStarterServices,
     cloudAdminConnected,
-    loginAdminWithGoogle,
+    cloudLoading,
+    cloudError,
     googleUser,
     sheetsConnected,
     spreadsheetId,
@@ -72,8 +80,11 @@ export const AdminPortal: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<AdminTab>('overview');
   const [searchText, setSearchText] = useState('');
+  const [barberFilter, setBarberFilter] = useState<BarberFilter>('all');
   const [apptStatusFilter, setApptStatusFilter] = useState('all');
   const [inspectBarber, setInspectBarber] = useState<BarberProfile | null>(null);
+  const [busyBarberId, setBusyBarberId] = useState<string | null>(null);
+  const [busyBookingId, setBusyBookingId] = useState<string | null>(null);
 
   // Google Sheets state
   const [sheetInput, setSheetInput] = useState('');
@@ -90,9 +101,49 @@ export const AdminPortal: React.FC = () => {
   const [svcDuration, setSvcDuration] = useState('45');
   const [svcCategory, setSvcCategory] = useState('Hair');
 
-  const todayISO = getTodayISO();
-  const pendingBarbers = barbers.filter((b) => b.approvalStatus === 'pending');
-  const todaysAppointments = appointments.filter((a) => a.date === todayISO);
+  const pendingBarbers = useMemo(
+    () => barbers.filter((b) => b.approvalStatus === 'pending'),
+    [barbers]
+  );
+  const approvedBarbersCount = useMemo(
+    () => barbers.filter((b) => b.approvalStatus === 'approved').length,
+    [barbers]
+  );
+  const rejectedBarbersCount = useMemo(
+    () => barbers.filter((b) => b.approvalStatus === 'rejected').length,
+    [barbers]
+  );
+  const suspendedBarbersCount = useMemo(
+    () => barbers.filter((b) => b.approvalStatus === 'approved' && !b.isActive).length,
+    [barbers]
+  );
+  const pendingBookingsCount = useMemo(
+    () => appointments.filter((a) => a.status === 'pending').length,
+    [appointments]
+  );
+  const completedBookingsCount = useMemo(
+    () => appointments.filter((a) => a.status === 'completed').length,
+    [appointments]
+  );
+
+  const filteredBarbers = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return barbers.filter((b) => {
+      const matchFilter =
+        barberFilter === 'all' ||
+        (barberFilter === 'suspended'
+          ? b.approvalStatus === 'approved' && !b.isActive
+          : b.approvalStatus === barberFilter);
+      const matchQ =
+        !q ||
+        b.fullName.toLowerCase().includes(q) ||
+        b.email.toLowerCase().includes(q) ||
+        b.phone.toLowerCase().includes(q) ||
+        b.qid.toLowerCase().includes(q) ||
+        b.nationality.toLowerCase().includes(q);
+      return matchFilter && matchQ;
+    });
+  }, [barbers, searchText, barberFilter]);
 
   const filteredCustomers = useMemo(() => {
     const q = searchText.trim().toLowerCase();
@@ -113,13 +164,52 @@ export const AdminPortal: React.FC = () => {
         !q ||
         a.id.toLowerCase().includes(q) ||
         a.customerName.toLowerCase().includes(q) ||
+        a.customerPhone.toLowerCase().includes(q) ||
         a.barberName.toLowerCase().includes(q) ||
         a.serviceName.toLowerCase().includes(q);
       return matchStatus && matchQ;
     });
   }, [appointments, searchText, apptStatusFilter]);
 
-  if (!currentUser || currentUser.role !== 'admin') return null;
+  if (!currentUser || currentUser.role !== 'admin' || !cloudAdminConnected) return null;
+
+  const handleBarberApproval = async (
+    barberId: string,
+    status: 'approved' | 'rejected'
+  ) => {
+    setBusyBarberId(barberId);
+    const res = await setBarberApproval(barberId, status);
+    setBusyBarberId(null);
+    if (res.ok && inspectBarber?.id === barberId) {
+      setInspectBarber((prev) =>
+        prev
+          ? {
+              ...prev,
+              approvalStatus: status,
+              isActive: status === 'approved',
+            }
+          : null
+      );
+    }
+  };
+
+  const handleToggleBarberActive = async (barberId: string) => {
+    setBusyBarberId(barberId);
+    const res = await toggleBarberActive(barberId);
+    setBusyBarberId(null);
+    if (res.ok && inspectBarber?.id === barberId) {
+      setInspectBarber((prev) => (prev ? { ...prev, isActive: !prev.isActive } : null));
+    }
+  };
+
+  const handleBookingStatusChange = async (
+    appointmentId: string,
+    status: AppointmentStatus
+  ) => {
+    setBusyBookingId(appointmentId);
+    await updateAppointmentStatus(appointmentId, status);
+    setBusyBookingId(null);
+  };
 
   const navItems: NavItem[] = [
     { id: 'overview', label: 'Overview', icon: LayoutDashboard },
@@ -261,39 +351,44 @@ export const AdminPortal: React.FC = () => {
         </button>
       }
     >
-      {!cloudAdminConnected && (
-        <div className="mb-6 flex flex-col justify-between gap-4 border-2 border-[#F5C518] bg-[#F8F4EB] p-5 sm:flex-row sm:items-center">
+      {cloudError && (
+        <div className="mb-6 flex items-start gap-3 border border-[#991B1B]/30 bg-[#FEF2F2] p-4 text-sm text-[#991B1B]">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
           <div>
-            <p className="text-sm font-semibold text-[#061C5C]">
-              Connect Admin Google Account for Live Data
-            </p>
-            <p className="mt-1 text-xs text-black/70">
-              Sign in with Google (<span className="font-mono">noyon.nbds@gmail.com</span>) to load live barber requests, customers, bookings, and approve barbers across all phones.
-            </p>
+            <p className="font-semibold">Firestore Sync Error</p>
+            <p className="mt-0.5 text-xs">{cloudError}</p>
           </div>
-          <GoogleSignInButton
-            onClick={() => void loginAdminWithGoogle()}
-            label="Sign in with Google"
-            className="shrink-0"
-          />
+        </div>
+      )}
+
+      {cloudLoading && (
+        <div className="mb-6 flex items-center gap-2.5 border border-[#061C5C]/20 bg-[#F7F7F5] px-4 py-3 text-xs font-medium text-[#061C5C]">
+          <Loader2 className="h-4 w-4 animate-spin" />
+          <span>Loading live records from Firestore...</span>
         </div>
       )}
 
       {/* Overview */}
       {activeTab === 'overview' && (
         <div className="space-y-6">
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+          <div className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
             {[
-              { label: 'Total Customers', value: customers.length },
-              { label: 'Total Barbers', value: barbers.length },
-              { label: 'Pending Approvals', value: pendingBarbers.length },
-              { label: 'Total Bookings', value: appointments.length },
-              { label: "Today's Bookings", value: todaysAppointments.length },
+              { label: 'Total Barbers', value: barbers.length, accent: 'border-l-[#061C5C]', text: 'text-[#061C5C]' },
+              { label: 'Pending Barbers', value: pendingBarbers.length, accent: 'border-l-[#F5C518]', text: 'text-[#8C6A28]' },
+              { label: 'Approved Barbers', value: approvedBarbersCount, accent: 'border-l-[#166534]', text: 'text-[#166534]' },
+              { label: 'Rejected Barbers', value: rejectedBarbersCount, accent: 'border-l-[#991B1B]', text: 'text-[#991B1B]' },
+              { label: 'Total Customers', value: customers.length, accent: 'border-l-[#061C5C]', text: 'text-[#061C5C]' },
+              { label: 'Total Bookings', value: appointments.length, accent: 'border-l-[#061C5C]', text: 'text-[#061C5C]' },
+              { label: 'Pending Bookings', value: pendingBookingsCount, accent: 'border-l-[#F5C518]', text: 'text-[#8C6A28]' },
+              { label: 'Completed Bookings', value: completedBookingsCount, accent: 'border-l-[#166534]', text: 'text-[#166534]' },
             ].map((kpi) => (
-              <div key={kpi.label} className="border border-black/10 bg-white p-5">
-                <p className="text-xs text-black/55">{kpi.label}</p>
-                <p className="mt-2 font-mono text-3xl font-medium text-[#061C5C] tabular-nums">
-                  {kpi.value}
+              <div
+                key={kpi.label}
+                className={`border border-black/10 border-l-4 bg-white p-4 sm:p-5 ${kpi.accent}`}
+              >
+                <p className="text-xs font-medium text-black/60">{kpi.label}</p>
+                <p className={`mt-2 font-mono text-2xl sm:text-3xl font-semibold tabular-nums ${kpi.text}`}>
+                  {cloudLoading ? '—' : kpi.value}
                 </p>
               </div>
             ))}
@@ -309,7 +404,7 @@ export const AdminPortal: React.FC = () => {
                 {sheetsConnected ? 'Connected to Google Sheets' : 'Connect your Google Sheet'}
               </h2>
               <p className="mt-2 text-xs leading-relaxed text-white/75">
-                Keep every barber’s private profile (QID, DOB, Nationality, QAR Rate), customer contacts, and bookings synced to your own private Google Sheet.
+                Export every barber’s private profile (QID, DOB, Nationality, QAR Rate), customer contacts, and bookings to your own private Google Sheet.
               </p>
               <button
                 onClick={() => setActiveTab('sheets')}
@@ -322,16 +417,21 @@ export const AdminPortal: React.FC = () => {
             <div className="border border-black/10 bg-white p-6 lg:col-span-7">
               <div className="flex items-center justify-between border-b border-black/10 pb-3">
                 <h2 className="font-display text-xl font-semibold text-[#0D0D0F]">
-                  Pending Barber Approvals
+                  Pending Barber Approvals ({pendingBarbers.length})
                 </h2>
                 <button
-                  onClick={() => setActiveTab('barbers')}
-                  className="text-xs font-semibold text-[#061C5C]"
+                  onClick={() => {
+                    setBarberFilter('pending');
+                    setActiveTab('barbers');
+                  }}
+                  className="text-xs font-semibold text-[#061C5C] hover:underline"
                 >
-                  Manage all
+                  View all
                 </button>
               </div>
-              {pendingBarbers.length === 0 ? (
+              {cloudLoading ? (
+                <p className="py-8 text-center text-sm text-black/55">Loading pending requests...</p>
+              ) : pendingBarbers.length === 0 ? (
                 <p className="py-8 text-center text-sm text-black/55">
                   No pending barber registrations.
                 </p>
@@ -342,30 +442,44 @@ export const AdminPortal: React.FC = () => {
                       key={barber.id}
                       className="flex flex-wrap items-center justify-between gap-3 py-4"
                     >
-                      <div>
-                        <p className="text-sm font-semibold text-[#0D0D0F]">
-                          {barber.fullName} ({barber.rateQar} QAR)
-                        </p>
-                        <p className="font-mono text-xs text-black/55">
-                          QID: {barber.qid || 'N/A'} · {barber.nationality}
-                        </p>
+                      <div className="flex items-center gap-3">
+                        <div className="h-10 w-10 shrink-0 overflow-hidden border border-black/10">
+                          <MediaFallback
+                            src={barber.avatarUrl}
+                            alt={barber.fullName}
+                            label={barber.fullName}
+                            variant="barber"
+                            compact
+                            className="h-full w-full object-cover object-top"
+                          />
+                        </div>
+                        <div>
+                          <p className="text-sm font-semibold text-[#0D0D0F]">
+                            {barber.fullName} ({barber.rateQar} QAR)
+                          </p>
+                          <p className="font-mono text-xs text-black/55">
+                            QID: {barber.qid || '—'} · {barber.nationality || '—'}
+                          </p>
+                        </div>
                       </div>
-                      <div className="flex gap-2">
+                      <div className="flex flex-wrap gap-2">
                         <button
                           onClick={() => setInspectBarber(barber)}
-                          className="border border-black/20 px-3 py-1.5 text-xs font-medium"
+                          className="border border-black/20 px-3 py-1.5 text-xs font-medium hover:border-[#061C5C]"
                         >
-                          Check Data
+                          Details
                         </button>
                         <button
-                          onClick={() => setBarberApproval(barber.id, 'approved')}
-                          className="bg-[#061C5C] px-3 py-1.5 text-xs font-semibold text-white"
+                          disabled={busyBarberId === barber.id}
+                          onClick={() => void handleBarberApproval(barber.id, 'approved')}
+                          className="bg-[#061C5C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
                         >
-                          Accept
+                          {busyBarberId === barber.id ? 'Saving...' : 'Approve'}
                         </button>
                         <button
-                          onClick={() => setBarberApproval(barber.id, 'rejected')}
-                          className="border border-black/20 px-3 py-1.5 text-xs font-semibold text-[#991B1B]"
+                          disabled={busyBarberId === barber.id}
+                          onClick={() => void handleBarberApproval(barber.id, 'rejected')}
+                          className="border border-[#991B1B]/40 px-3 py-1.5 text-xs font-semibold text-[#991B1B] hover:bg-[#FEF2F2] disabled:opacity-50"
                         >
                           Reject
                         </button>
@@ -377,14 +491,14 @@ export const AdminPortal: React.FC = () => {
             </div>
           </div>
 
-          {cloudAdminConnected && services.length === 0 && (
+          {!cloudLoading && services.length === 0 && (
             <div className="flex flex-wrap items-center justify-between gap-3 border border-black/15 bg-[#F7F7F5] p-5">
               <div>
                 <p className="text-sm font-semibold text-[#061C5C]">
                   No salon services in the database yet
                 </p>
                 <p className="text-xs text-black/65">
-                  Load the 6 starter grooming services priced in QAR so customers can start booking immediately.
+                  Add services manually under the Services tab, or load the 6 starter services priced in QAR.
                 </p>
               </div>
               <button
@@ -537,88 +651,197 @@ export const AdminPortal: React.FC = () => {
           <div className="flex items-center gap-2 border border-[#061C5C]/20 bg-[#F7F7F5] px-4 py-2.5 text-xs text-[#061C5C]">
             <Lock className="h-3.5 w-3.5 shrink-0" />
             <span>
-              Admin-Only View: Private fields (QID, Date of Birth, Nationality, Gmail) are visible ONLY here and in your Google Sheet.
+              Admin-Only View: Private fields (QID, Date of Birth, Nationality, Email) are read from <span className="font-mono">barbers_private</span> and restricted strictly to authorized Admins.
             </span>
           </div>
 
+          <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+            <div className="relative w-full max-w-sm">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/40" />
+              <input
+                type="text"
+                value={searchText}
+                onChange={(e) => setSearchText(e.target.value)}
+                placeholder="Search name, email, phone, QID, nationality..."
+                className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-[#061C5C] focus:outline-none"
+              />
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {(
+                [
+                  { id: 'all', label: `All (${barbers.length})` },
+                  { id: 'pending', label: `Pending (${pendingBarbers.length})` },
+                  { id: 'approved', label: `Approved (${approvedBarbersCount})` },
+                  { id: 'rejected', label: `Rejected (${rejectedBarbersCount})` },
+                  { id: 'suspended', label: `Suspended (${suspendedBarbersCount})` },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setBarberFilter(tab.id)}
+                  className={`px-3 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                    barberFilter === tab.id
+                      ? 'bg-[#061C5C] text-white'
+                      : 'border border-black/15 bg-white text-black/70 hover:border-[#061C5C]'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
           <div className="border border-black/10 bg-white overflow-x-auto">
-            <table className="w-full min-w-[920px] text-left text-sm">
-              <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
-                <tr>
-                  <th className="px-4 py-3">Barber</th>
-                  <th className="px-4 py-3">QID (Private)</th>
-                  <th className="px-4 py-3">DOB / Nationality</th>
-                  <th className="px-4 py-3">Rate</th>
-                  <th className="px-4 py-3">Schedule</th>
-                  <th className="px-4 py-3">Status</th>
-                  <th className="px-4 py-3 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10">
-                {barbers.map((barber) => (
-                  <tr key={barber.id}>
-                    <td className="px-4 py-4">
-                      <p className="font-semibold text-[#0D0D0F]">{barber.fullName}</p>
-                      <p className="text-xs text-black/55">
-                        {barber.gender} · {barber.phone}
-                      </p>
-                      <p className="font-mono text-[11px] text-black/45">{barber.email}</p>
-                    </td>
-                    <td className="px-4 py-4 font-mono text-xs tabular-nums">
-                      {barber.qid || '—'}
-                    </td>
-                    <td className="px-4 py-4 text-xs">
-                      <p className="font-mono tabular-nums">{barber.dateOfBirth || '—'}</p>
-                      <p className="text-black/60">{barber.nationality || '—'}</p>
-                    </td>
-                    <td className="px-4 py-4 font-mono text-xs font-semibold text-[#061C5C] tabular-nums">
-                      {barber.rateQar} QAR
-                    </td>
-                    <td className="px-4 py-4 text-xs text-black/65">
-                      {formatAvailableDaysSummary(schedules[barber.id])}
-                    </td>
-                    <td className="px-4 py-4">
-                      <StatusLabel status={barber.approvalStatus} />
-                    </td>
-                    <td className="px-4 py-4 text-right">
-                      <div className="inline-flex items-center gap-1.5">
-                        <button
-                          onClick={() => setInspectBarber(barber)}
-                          className="inline-flex items-center gap-1 border border-black/20 px-2.5 py-1.5 text-xs font-medium"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                          <span>Full</span>
-                        </button>
-                        {barber.approvalStatus !== 'approved' && (
-                          <button
-                            onClick={() => setBarberApproval(barber.id, 'approved')}
-                            className="bg-[#061C5C] px-2.5 py-1.5 text-xs font-semibold text-white"
-                          >
-                            Accept
-                          </button>
-                        )}
-                        {barber.approvalStatus === 'pending' && (
-                          <button
-                            onClick={() => setBarberApproval(barber.id, 'rejected')}
-                            className="border border-black/20 px-2.5 py-1.5 text-xs font-semibold text-[#991B1B]"
-                          >
-                            Reject
-                          </button>
-                        )}
-                        {barber.approvalStatus === 'approved' && (
-                          <button
-                            onClick={() => toggleBarberActive(barber.id)}
-                            className="border border-black/20 px-2.5 py-1.5 text-xs font-medium"
-                          >
-                            {barber.isActive ? 'Pause' : 'Activate'}
-                          </button>
-                        )}
-                      </div>
-                    </td>
+            {cloudLoading ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-sm text-black/60">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading barbers from Firestore...</span>
+              </div>
+            ) : filteredBarbers.length === 0 ? (
+              <div className="py-14 text-center">
+                <Scissors className="mx-auto h-7 w-7 text-black/25" />
+                <p className="mt-2 text-sm font-medium text-[#0D0D0F]">
+                  {barbers.length === 0
+                    ? 'No barbers registered in Firestore yet.'
+                    : 'No barbers match your search or selected filter.'}
+                </p>
+              </div>
+            ) : (
+              <table className="w-full min-w-[1140px] text-left text-sm">
+                <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
+                  <tr>
+                    <th className="px-4 py-3">Barber</th>
+                    <th className="px-4 py-3">Email &amp; Phone</th>
+                    <th className="px-4 py-3">Nationality / Gender</th>
+                    <th className="px-4 py-3">Date of Birth</th>
+                    <th className="px-4 py-3">QID</th>
+                    <th className="px-4 py-3">Rate / Service</th>
+                    <th className="px-4 py-3">Profile</th>
+                    <th className="px-4 py-3">Approval</th>
+                    <th className="px-4 py-3 text-right">Actions</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {filteredBarbers.map((barber) => {
+                    const isBusy = busyBarberId === barber.id;
+                    return (
+                      <tr key={barber.id} className="align-middle hover:bg-[#FAF9F6]">
+                        <td className="px-4 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <div className="h-11 w-11 shrink-0 overflow-hidden border border-black/15">
+                              <MediaFallback
+                                src={barber.avatarUrl}
+                                alt={barber.fullName}
+                                label={barber.fullName}
+                                variant="barber"
+                                compact
+                                className="h-full w-full object-cover object-top"
+                              />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="truncate font-semibold text-[#0D0D0F]">
+                                {barber.fullName}
+                              </p>
+                              <p className="text-[11px] text-black/50">
+                                {barber.position || 'Barber'}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs">
+                          <p className="font-mono text-[#0D0D0F]">{barber.email || '—'}</p>
+                          <p className="mt-0.5 font-mono text-black/60">{barber.phone || '—'}</p>
+                        </td>
+                        <td className="px-4 py-3.5 text-xs">
+                          <p className="font-medium text-[#0D0D0F]">{barber.nationality || '—'}</p>
+                          <p className="mt-0.5 text-black/55">{barber.gender || '—'}</p>
+                        </td>
+                        <td className="px-4 py-3.5 font-mono text-xs tabular-nums text-black/75">
+                          {barber.dateOfBirth || '—'}
+                        </td>
+                        <td className="px-4 py-3.5 font-mono text-xs tabular-nums text-[#0D0D0F]">
+                          {barber.qid || '—'}
+                        </td>
+                        <td className="px-4 py-3.5 font-mono text-xs font-semibold text-[#061C5C] tabular-nums">
+                          {barber.rateQar} QAR
+                        </td>
+                        <td className="px-4 py-3.5 text-xs">
+                          {barber.profileCompleted ? (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#166534]">
+                              <CheckCircle2 className="h-3.5 w-3.5" />
+                              Completed
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 font-medium text-[#8C6A28]">
+                              <XCircle className="h-3.5 w-3.5" />
+                              Incomplete
+                            </span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3.5">
+                          <div className="flex flex-col items-start gap-1">
+                            <StatusLabel status={barber.approvalStatus} />
+                            {barber.approvalStatus === 'approved' && !barber.isActive && (
+                              <span className="text-[11px] font-semibold text-[#991B1B]">
+                                Suspended
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="px-4 py-3.5 text-right">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            <button
+                              onClick={() => setInspectBarber(barber)}
+                              className="inline-flex items-center gap-1 border border-black/20 px-2.5 py-1.5 text-xs font-medium hover:border-[#061C5C]"
+                            >
+                              <Eye className="h-3.5 w-3.5" />
+                              <span>View</span>
+                            </button>
+                            {barber.approvalStatus !== 'approved' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => void handleBarberApproval(barber.id, 'approved')}
+                                className="bg-[#061C5C] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#166534] disabled:opacity-50"
+                              >
+                                Approve
+                              </button>
+                            )}
+                            {barber.approvalStatus !== 'rejected' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => void handleBarberApproval(barber.id, 'rejected')}
+                                className="border border-[#991B1B]/40 px-2.5 py-1.5 text-xs font-semibold text-[#991B1B] hover:bg-[#FEF2F2] disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            )}
+                            {barber.approvalStatus === 'approved' && (
+                              <button
+                                disabled={isBusy}
+                                onClick={() => void handleToggleBarberActive(barber.id)}
+                                className="inline-flex items-center gap-1 border border-black/20 px-2.5 py-1.5 text-xs font-medium hover:border-[#061C5C] disabled:opacity-50"
+                              >
+                                {barber.isActive ? (
+                                  <>
+                                    <PauseCircle className="h-3.5 w-3.5 text-[#8C6A28]" />
+                                    <span>Suspend</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <PlayCircle className="h-3.5 w-3.5 text-[#166534]" />
+                                    <span>Reactivate</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}
@@ -633,34 +856,68 @@ export const AdminPortal: React.FC = () => {
               value={searchText}
               onChange={(e) => setSearchText(e.target.value)}
               placeholder="Search name, phone, or email..."
-              className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm"
+              className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-[#061C5C] focus:outline-none"
             />
           </div>
           <div className="border border-black/10 bg-white overflow-x-auto">
-            <table className="w-full min-w-[640px] text-left text-sm">
-              <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
-                <tr>
-                  <th className="px-5 py-3">Customer</th>
-                  <th className="px-5 py-3">Phone</th>
-                  <th className="px-5 py-3">Email</th>
-                  <th className="px-5 py-3">Gender</th>
-                  <th className="px-5 py-3 text-right">Bookings</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10">
-                {filteredCustomers.map((c) => (
-                  <tr key={c.id}>
-                    <td className="px-5 py-4 font-semibold">{c.fullName}</td>
-                    <td className="px-5 py-4 font-mono text-xs tabular-nums">{c.phone || '—'}</td>
-                    <td className="px-5 py-4 font-mono text-xs text-black/65">{c.email}</td>
-                    <td className="px-5 py-4 text-xs">{c.gender || '—'}</td>
-                    <td className="px-5 py-4 text-right font-mono text-xs font-semibold tabular-nums">
-                      {appointments.filter((a) => a.customerId === c.userId).length}
-                    </td>
+            {cloudLoading ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-sm text-black/60">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading customers from Firestore...</span>
+              </div>
+            ) : filteredCustomers.length === 0 ? (
+              <div className="py-14 text-center">
+                <Users className="mx-auto h-7 w-7 text-black/25" />
+                <p className="mt-2 text-sm font-medium text-[#0D0D0F]">
+                  {customers.length === 0
+                    ? 'No registered customers yet.'
+                    : 'No customers match your search.'}
+                </p>
+              </div>
+            ) : (
+              <table className="w-full min-w-[740px] text-left text-sm">
+                <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
+                  <tr>
+                    <th className="px-5 py-3">Customer</th>
+                    <th className="px-5 py-3">Phone</th>
+                    <th className="px-5 py-3">Email</th>
+                    <th className="px-5 py-3">Gender</th>
+                    <th className="px-5 py-3">Joined</th>
+                    <th className="px-5 py-3 text-right">Bookings</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {filteredCustomers.map((c) => (
+                    <tr key={c.id} className="hover:bg-[#FAF9F6]">
+                      <td className="px-5 py-3.5">
+                        <div className="flex items-center gap-3">
+                          <div className="h-9 w-9 shrink-0 overflow-hidden border border-black/10">
+                            <MediaFallback
+                              src={c.avatarUrl}
+                              alt={c.fullName}
+                              label={c.fullName}
+                              variant="customer"
+                              compact
+                              className="h-full w-full object-cover"
+                            />
+                          </div>
+                          <span className="font-semibold text-[#0D0D0F]">{c.fullName}</span>
+                        </div>
+                      </td>
+                      <td className="px-5 py-3.5 font-mono text-xs tabular-nums">{c.phone || '—'}</td>
+                      <td className="px-5 py-3.5 font-mono text-xs text-black/65">{c.email || '—'}</td>
+                      <td className="px-5 py-3.5 text-xs">{c.gender || '—'}</td>
+                      <td className="px-5 py-3.5 font-mono text-xs text-black/60 tabular-nums">
+                        {formatDateDisplay(c.createdAt.slice(0, 10))}
+                      </td>
+                      <td className="px-5 py-3.5 text-right font-mono text-xs font-semibold tabular-nums text-[#061C5C]">
+                        {appointments.filter((a) => a.customerId === c.userId).length}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}
@@ -810,20 +1067,20 @@ export const AdminPortal: React.FC = () => {
                 type="text"
                 value={searchText}
                 onChange={(e) => setSearchText(e.target.value)}
-                placeholder="Search booking, customer, barber..."
-                className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm"
+                placeholder="Search booking ID, customer, phone, barber..."
+                className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-[#061C5C] focus:outline-none"
               />
             </div>
-            <div className="flex flex-wrap gap-1">
+            <div className="flex flex-wrap gap-1.5">
               {['all', 'pending', 'approved', 'completed', 'rejected', 'cancelled'].map(
                 (st) => (
                   <button
                     key={st}
                     onClick={() => setApptStatusFilter(st)}
-                    className={`px-3 py-2 text-xs font-medium capitalize ${
+                    className={`px-3 py-2 text-xs font-semibold capitalize transition-colors ${
                       apptStatusFilter === st
                         ? 'bg-[#061C5C] text-white'
-                        : 'border border-black/15 bg-white text-black/65'
+                        : 'border border-black/15 bg-white text-black/65 hover:border-[#061C5C]'
                     }`}
                   >
                     {st}
@@ -834,61 +1091,84 @@ export const AdminPortal: React.FC = () => {
           </div>
 
           <div className="border border-black/10 bg-white overflow-x-auto">
-            <table className="w-full min-w-[780px] text-left text-sm">
-              <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
-                <tr>
-                  <th className="px-5 py-3">Booking ID</th>
-                  <th className="px-5 py-3">Customer</th>
-                  <th className="px-5 py-3">Barber</th>
-                  <th className="px-5 py-3">Service</th>
-                  <th className="px-5 py-3">Date &amp; Time</th>
-                  <th className="px-5 py-3">Status</th>
-                  <th className="px-5 py-3 text-right">Update</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-black/10">
-                {filteredAppointments.map((appt) => (
-                  <tr key={appt.id}>
-                    <td className="px-5 py-4 font-mono text-xs tabular-nums">{appt.id}</td>
-                    <td className="px-5 py-4">
-                      <p className="font-medium">{appt.customerName}</p>
-                      <p className="font-mono text-xs text-black/55">{appt.customerPhone}</p>
-                    </td>
-                    <td className="px-5 py-4">{appt.barberName}</td>
-                    <td className="px-5 py-4">
-                      {appt.serviceName}{' '}
-                      <span className="font-mono text-xs text-black/55 tabular-nums">
-                        ({appt.servicePrice} QAR)
-                      </span>
-                    </td>
-                    <td className="px-5 py-4 font-mono text-xs tabular-nums">
-                      {formatDateDisplay(appt.date)} · {formatTime12Hour(appt.timeSlot)}
-                    </td>
-                    <td className="px-5 py-4">
-                      <StatusLabel status={appt.status} />
-                    </td>
-                    <td className="px-5 py-4 text-right">
-                      <select
-                        value={appt.status}
-                        onChange={(e) =>
-                          updateAppointmentStatus(
-                            appt.id,
-                            e.target.value as typeof appt.status
-                          )
-                        }
-                        className="border border-black/20 bg-white px-2.5 py-1 text-xs"
-                      >
-                        <option value="pending">Pending</option>
-                        <option value="approved">Approved</option>
-                        <option value="completed">Completed</option>
-                        <option value="rejected">Rejected</option>
-                        <option value="cancelled">Cancelled</option>
-                      </select>
-                    </td>
+            {cloudLoading ? (
+              <div className="flex items-center justify-center gap-2 py-14 text-sm text-black/60">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Loading bookings from Firestore...</span>
+              </div>
+            ) : filteredAppointments.length === 0 ? (
+              <div className="py-14 text-center">
+                <CalendarDays className="mx-auto h-7 w-7 text-black/25" />
+                <p className="mt-2 text-sm font-medium text-[#0D0D0F]">
+                  {appointments.length === 0
+                    ? 'No bookings found in Firestore yet.'
+                    : 'No bookings match your search or status filter.'}
+                </p>
+              </div>
+            ) : (
+              <table className="w-full min-w-[900px] text-left text-sm">
+                <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
+                  <tr>
+                    <th className="px-4 py-3">Booking ID</th>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Barber</th>
+                    <th className="px-4 py-3">Service</th>
+                    <th className="px-4 py-3">Booking Date</th>
+                    <th className="px-4 py-3">Booking Time</th>
+                    <th className="px-4 py-3">Status</th>
+                    <th className="px-4 py-3 text-right">Update Status</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {filteredAppointments.map((appt) => (
+                    <tr key={appt.id} className="hover:bg-[#FAF9F6]">
+                      <td className="px-4 py-3.5 font-mono text-xs tabular-nums text-[#061C5C]">
+                        {appt.id}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <p className="font-medium text-[#0D0D0F]">{appt.customerName}</p>
+                        <p className="font-mono text-xs text-black/55">{appt.customerPhone || '—'}</p>
+                      </td>
+                      <td className="px-4 py-3.5 font-medium">{appt.barberName}</td>
+                      <td className="px-4 py-3.5">
+                        <p>{appt.serviceName}</p>
+                        <p className="font-mono text-xs text-black/55 tabular-nums">
+                          {appt.servicePrice} QAR
+                        </p>
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-xs tabular-nums">
+                        {formatDateDisplay(appt.date)}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-xs tabular-nums">
+                        {formatTime12Hour(appt.timeSlot)}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <StatusLabel status={appt.status} />
+                      </td>
+                      <td className="px-4 py-3.5 text-right">
+                        <select
+                          disabled={busyBookingId === appt.id}
+                          value={appt.status}
+                          onChange={(e) =>
+                            void handleBookingStatusChange(
+                              appt.id,
+                              e.target.value as AppointmentStatus
+                            )
+                          }
+                          className="border border-black/20 bg-white px-2.5 py-1.5 text-xs focus:border-[#061C5C] focus:outline-none disabled:opacity-50"
+                        >
+                          <option value="pending">Pending</option>
+                          <option value="approved">Approved</option>
+                          <option value="completed">Completed</option>
+                          <option value="rejected">Rejected</option>
+                          <option value="cancelled">Cancelled</option>
+                        </select>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
           </div>
         </div>
       )}
@@ -990,16 +1270,18 @@ export const AdminPortal: React.FC = () => {
 
             <div className="divide-y divide-black/10 p-6 text-sm">
               {[
+                { label: 'Profile Status', value: inspectBarber.profileCompleted ? 'Completed' : 'Incomplete' },
                 { label: 'Approval Status', value: inspectBarber.approvalStatus.toUpperCase() },
+                { label: 'Visibility (Customers)', value: inspectBarber.approvalStatus === 'approved' && inspectBarber.profileCompleted && inspectBarber.isActive ? 'Visible to Customers' : inspectBarber.isActive ? 'Hidden (Awaiting Approval)' : 'Suspended (Hidden)' },
                 { label: 'Qatar ID (QID — Private)', value: inspectBarber.qid || 'Not provided', mono: true },
                 { label: 'Date of Birth (Private)', value: inspectBarber.dateOfBirth || 'Not provided', mono: true },
                 { label: 'Nationality (Private)', value: inspectBarber.nationality || 'Not provided' },
-                { label: 'Gmail (Private)', value: inspectBarber.email, mono: true },
-                { label: 'Phone Number (Public)', value: inspectBarber.phone || 'Not provided', mono: true },
-                { label: 'Gender (Public)', value: inspectBarber.gender },
+                { label: 'Email (Private)', value: inspectBarber.email || 'Not provided', mono: true },
+                { label: 'Phone Number', value: inspectBarber.phone || 'Not provided', mono: true },
+                { label: 'Gender', value: inspectBarber.gender },
                 { label: 'Experience', value: `${inspectBarber.yearsExperience} years`, mono: true },
                 { label: 'Skills', value: inspectBarber.skills?.join(', ') || 'Not specified' },
-                { label: 'Charge Fee (QAR)', value: `${inspectBarber.rateQar} QAR`, mono: true },
+                { label: 'Rate per Service (QAR)', value: `${inspectBarber.rateQar} QAR`, mono: true },
                 { label: 'Available Days', value: formatAvailableDaysSummary(schedules[inspectBarber.id]) },
                 { label: 'Available Hours', value: formatHoursSummary(schedules[inspectBarber.id]), mono: true },
               ].map((row) => (
@@ -1039,30 +1321,31 @@ export const AdminPortal: React.FC = () => {
             )}
 
             <div className="flex flex-wrap items-center justify-end gap-2 border-t border-black/10 bg-[#F7F7F5] px-6 py-4">
+              {inspectBarber.approvalStatus === 'approved' && (
+                <button
+                  disabled={busyBarberId === inspectBarber.id}
+                  onClick={() => void handleToggleBarberActive(inspectBarber.id)}
+                  className="border border-black/20 bg-white px-4 py-2 text-xs font-semibold text-[#0D0D0F] disabled:opacity-50"
+                >
+                  {inspectBarber.isActive ? 'Suspend Barber' : 'Reactivate Barber'}
+                </button>
+              )}
               {inspectBarber.approvalStatus !== 'rejected' && (
                 <button
-                  onClick={() => {
-                    setBarberApproval(inspectBarber.id, 'rejected');
-                    setInspectBarber((prev) =>
-                      prev ? { ...prev, approvalStatus: 'rejected' } : null
-                    );
-                  }}
-                  className="border border-black/20 bg-white px-4 py-2 text-xs font-semibold text-[#991B1B]"
+                  disabled={busyBarberId === inspectBarber.id}
+                  onClick={() => void handleBarberApproval(inspectBarber.id, 'rejected')}
+                  className="border border-[#991B1B]/40 bg-white px-4 py-2 text-xs font-semibold text-[#991B1B] disabled:opacity-50"
                 >
                   Reject
                 </button>
               )}
               {inspectBarber.approvalStatus !== 'approved' && (
                 <button
-                  onClick={() => {
-                    setBarberApproval(inspectBarber.id, 'approved');
-                    setInspectBarber((prev) =>
-                      prev ? { ...prev, approvalStatus: 'approved', isActive: true } : null
-                    );
-                  }}
-                  className="bg-[#061C5C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C]"
+                  disabled={busyBarberId === inspectBarber.id}
+                  onClick={() => void handleBarberApproval(inspectBarber.id, 'approved')}
+                  className="bg-[#061C5C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C] disabled:opacity-50"
                 >
-                  Accept &amp; Show to Customers
+                  Approve &amp; Show to Customers
                 </button>
               )}
               <button

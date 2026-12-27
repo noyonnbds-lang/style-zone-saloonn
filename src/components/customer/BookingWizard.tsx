@@ -52,7 +52,10 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   } = useSalon();
 
   const approvedBarbers = useMemo(
-    () => barbers.filter((b) => b.approvalStatus === 'approved' && b.isActive),
+    () =>
+      barbers.filter(
+        (b) => b.approvalStatus === 'approved' && b.profileCompleted && b.isActive
+      ),
     [barbers]
   );
   const activeServices = useMemo(
