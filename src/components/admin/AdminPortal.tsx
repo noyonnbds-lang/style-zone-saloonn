@@ -22,12 +22,17 @@ import {
   PlayCircle,
   CheckCircle2,
   XCircle,
+  Bell,
+  Star,
 } from 'lucide-react';
 import { useSalon } from '../../context/SalonContext';
 import { AppointmentStatus, BarberProfile, SalonService } from '../../types/salon';
+import { getBarberServices, RATING_LABELS } from '../../utils/barberServices';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { GoogleSignInButton } from '../shared/GoogleSignInButton';
 import { MediaFallback } from '../shared/MediaFallback';
+import { NotificationCenter } from '../shared/NotificationCenter';
+import { StarRatingBadge } from '../shared/StarRating';
 import { StatusLabel } from '../shared/StatusLabel';
 import {
   formatAvailableDaysSummary,
@@ -43,6 +48,8 @@ type AdminTab =
   | 'customers'
   | 'services'
   | 'appointments'
+  | 'reviews'
+  | 'notifications'
   | 'messages';
 
 type BarberFilter = 'all' | 'pending' | 'approved' | 'rejected' | 'suspended';
@@ -55,6 +62,8 @@ export const AdminPortal: React.FC = () => {
     schedules,
     services,
     appointments,
+    reviews,
+    notifications,
     contactMessages,
     setBarberApproval,
     toggleBarberActive,
@@ -171,6 +180,58 @@ export const AdminPortal: React.FC = () => {
     });
   }, [appointments, searchText, apptStatusFilter]);
 
+  const unreadAdminNotifs = useMemo(
+    () => notifications.filter((n) => n.recipientRole === 'admin' && !n.isRead).length,
+    [notifications]
+  );
+
+  const barberNameById = useMemo(() => {
+    const map: Record<string, string> = {};
+    barbers.forEach((b) => {
+      map[b.id] = b.fullName;
+    });
+    return map;
+  }, [barbers]);
+
+  const filteredReviews = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    return reviews
+      .filter((r) => {
+        const bName = (barberNameById[r.barberId] || r.barberId).toLowerCase();
+        return (
+          !q ||
+          r.customerName.toLowerCase().includes(q) ||
+          bName.includes(q) ||
+          r.serviceName.toLowerCase().includes(q) ||
+          r.comment.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [reviews, searchText, barberNameById]);
+
+  const inspectBarberOwnServices = useMemo(
+    () =>
+      inspectBarber
+        ? services
+            .filter((s) => s.barberId === inspectBarber.id)
+            .sort((a, b) => a.price - b.price)
+        : [],
+    [inspectBarber, services]
+  );
+
+  const inspectBarberDisplayServices = useMemo(() => {
+    if (!inspectBarber) return [];
+    if (inspectBarberOwnServices.length > 0) return inspectBarberOwnServices;
+    return getBarberServices(inspectBarber, services).map((item) => ({
+      id: item.id,
+      name: item.name,
+      price: item.price,
+      durationMinutes: item.durationMinutes,
+      description: item.description || '',
+      isActive: true,
+    }));
+  }, [inspectBarber, inspectBarberOwnServices, services]);
+
   if (!currentUser || currentUser.role !== 'admin' || !cloudAdminConnected) return null;
 
   const handleBarberApproval = async (
@@ -223,6 +284,13 @@ export const AdminPortal: React.FC = () => {
     { id: 'customers', label: 'Customers', icon: Users },
     { id: 'services', label: 'Services (QAR)', icon: Sparkles },
     { id: 'appointments', label: 'Bookings', icon: CalendarDays },
+    { id: 'reviews', label: 'Reviews', icon: Star, badgeCount: reviews.length },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badgeCount: unreadAdminNotifs,
+    },
     {
       id: 'messages',
       label: 'Messages',
@@ -321,6 +389,14 @@ export const AdminPortal: React.FC = () => {
     appointments: {
       title: 'All Bookings',
       sub: 'Every customer reservation across all barbers.',
+    },
+    reviews: {
+      title: 'Customer Ratings & Reviews',
+      sub: 'Verified reviews submitted by customers after completed bookings.',
+    },
+    notifications: {
+      title: 'Booking Notifications',
+      sub: 'Monitor notifications sent to customers, barbers, and admins.',
     },
     messages: {
       title: 'Contact Inquiries',
@@ -748,6 +824,14 @@ export const AdminPortal: React.FC = () => {
                               <p className="text-[11px] text-black/50">
                                 {barber.position || 'Barber'}
                               </p>
+                              <div className="mt-0.5">
+                                <StarRatingBadge
+                                  rating={barber.rating}
+                                  count={barber.reviewCount}
+                                  size="xs"
+                                  showLabel={false}
+                                />
+                              </div>
                             </div>
                           </div>
                         </td>
@@ -1035,6 +1119,20 @@ export const AdminPortal: React.FC = () => {
                     <span className="text-xs text-black/50">
                       {svc.category} · {svc.durationMinutes} min
                     </span>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                        svc.barberName
+                          ? 'bg-[#F5C518]/25 text-[#061C5C]'
+                          : 'bg-[#061C5C]/10 text-[#061C5C]'
+                      }`}
+                    >
+                      {svc.barberName ? `Barber: ${svc.barberName}` : 'Global'}
+                    </span>
+                    {!svc.isActive && (
+                      <span className="bg-black/10 px-2 py-0.5 text-[10px] font-semibold uppercase text-black/60">
+                        Paused
+                      </span>
+                    )}
                   </div>
                   <p className="mt-1 text-xs text-black/65">{svc.description}</p>
                 </div>
@@ -1176,6 +1274,87 @@ export const AdminPortal: React.FC = () => {
         </div>
       )}
 
+      {/* Customer Ratings & Reviews */}
+      {activeTab === 'reviews' && (
+        <div className="space-y-4">
+          <div className="relative max-w-sm">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-black/40" />
+            <input
+              type="text"
+              value={searchText}
+              onChange={(e) => setSearchText(e.target.value)}
+              placeholder="Search customer, barber, service, or review..."
+              className="w-full border border-black/20 bg-white py-2.5 pl-9 pr-3 text-sm focus:border-[#061C5C] focus:outline-none"
+            />
+          </div>
+
+          <div className="border border-black/10 bg-white overflow-x-auto">
+            {filteredReviews.length === 0 ? (
+              <div className="py-14 text-center">
+                <Star className="mx-auto h-7 w-7 text-black/25" />
+                <p className="mt-2 text-sm font-medium text-[#0D0D0F]">
+                  {reviews.length === 0
+                    ? 'No customer reviews submitted yet.'
+                    : 'No reviews match your search.'}
+                </p>
+              </div>
+            ) : (
+              <table className="w-full min-w-[780px] text-left text-sm">
+                <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
+                  <tr>
+                    <th className="px-4 py-3">Customer</th>
+                    <th className="px-4 py-3">Barber</th>
+                    <th className="px-4 py-3">Service</th>
+                    <th className="px-4 py-3">Rating</th>
+                    <th className="px-4 py-3">Comment</th>
+                    <th className="px-4 py-3">Date</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-black/10">
+                  {filteredReviews.map((rev) => (
+                    <tr key={rev.id} className="hover:bg-[#FAF9F6]">
+                      <td className="px-4 py-3.5 font-medium text-[#0D0D0F]">
+                        {rev.customerName}
+                      </td>
+                      <td className="px-4 py-3.5 text-[#061C5C] font-medium">
+                        {barberNameById[rev.barberId] || 'Barber'}
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-black/70">
+                        {rev.serviceName}
+                      </td>
+                      <td className="px-4 py-3.5 whitespace-nowrap">
+                        <span className="font-mono text-xs font-bold text-[#061C5C] tabular-nums">
+                          {rev.rating}.0 ★
+                        </span>
+                        <span className="ml-1.5 text-[11px] text-black/55">
+                          {RATING_LABELS[rev.rating] || ''}
+                        </span>
+                      </td>
+                      <td className="px-4 py-3.5 text-xs text-black/75 max-w-xs">
+                        {rev.comment || '—'}
+                      </td>
+                      <td className="px-4 py-3.5 font-mono text-xs text-black/55 tabular-nums whitespace-nowrap">
+                        {new Date(rev.createdAt).toLocaleDateString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Booking Notifications Monitor */}
+      {activeTab === 'notifications' && (
+        <NotificationCenter
+          title="All Booking Notifications"
+          subtitle="Monitor live notifications sent across customers, barbers, and admins."
+          items={notifications}
+          showRecipientRole
+        />
+      )}
+
       {/* Messages */}
       {activeTab === 'messages' && (
         <div className="space-y-3">
@@ -1268,6 +1447,14 @@ export const AdminPortal: React.FC = () => {
                 <p className="text-xs text-white/75">
                   {inspectBarber.position} · Charge Fee: {inspectBarber.rateQar} QAR
                 </p>
+                <div className="mt-1.5">
+                  <StarRatingBadge
+                    rating={inspectBarber.rating}
+                    count={inspectBarber.reviewCount}
+                    size="xs"
+                    light
+                  />
+                </div>
               </div>
             </div>
 
@@ -1301,6 +1488,36 @@ export const AdminPortal: React.FC = () => {
                   <p className="mt-1 text-sm text-[#0D0D0F]">{inspectBarber.bio}</p>
                 </div>
               )}
+              <div className="py-3">
+                <p className="mb-2 text-xs font-semibold text-[#061C5C]">
+                  Services &amp; Prices (QAR)
+                </p>
+                {inspectBarberDisplayServices.length === 0 ? (
+                  <p className="text-xs text-black/50">No services configured yet.</p>
+                ) : (
+                  <div className="space-y-1.5">
+                    {inspectBarberDisplayServices.map((svc) => (
+                      <div
+                        key={svc.id}
+                        className="flex items-center justify-between gap-3 border border-black/10 bg-[#F7F7F5] px-3 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <span className="font-semibold text-[#0D0D0F]">{svc.name}</span>
+                          <span className="ml-2 text-black/50">{svc.durationMinutes} min</span>
+                          {!svc.isActive && (
+                            <span className="ml-2 text-[10px] font-semibold uppercase text-[#991B1B]">
+                              Paused
+                            </span>
+                          )}
+                        </div>
+                        <span className="font-mono font-semibold text-[#061C5C] tabular-nums shrink-0">
+                          {svc.price} QAR
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
 
             {inspectBarber.portfolioImages?.length > 0 && (

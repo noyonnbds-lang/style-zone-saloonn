@@ -134,6 +134,8 @@
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberName": { "type": "string", "maxLength": 100 },
         "name": { "type": "string", "minLength": 1, "maxLength": 100 },
         "description": { "type": "string", "maxLength": 600 },
         "price": { "type": "number" },
@@ -153,6 +155,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "slotId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slotIds": { "type": "array", "description": "All 15-minute lock bucket IDs held by this booking to prevent overlaps." },
         "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
         "customerEmail": { "type": "string", "maxLength": 160 },
@@ -207,6 +210,8 @@
         "appointmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "date": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "timeSlot": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "endTime": { "type": "string", "maxLength": 5, "pattern": "^\\d{2}:\\d{2}$" },
+        "durationMinutes": { "type": "number" },
         "active": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -225,10 +230,33 @@
         "title": { "type": "string", "maxLength": 120 },
         "message": { "type": "string", "maxLength": 500 },
         "appointmentId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 100 },
+        "barberName": { "type": "string", "maxLength": 100 },
+        "serviceName": { "type": "string", "maxLength": 100 },
+        "date": { "type": "string", "maxLength": 10 },
+        "timeSlot": { "type": "string", "maxLength": 5 },
+        "status": { "type": "string", "maxLength": 20 },
         "isRead": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "senderId", "recipientId", "recipientRole", "title", "message", "isRead", "createdAt"]
+    },
+    "Review": {
+      "title": "Barber Review",
+      "description": "Verified customer rating and review linked 1:1 to a completed appointment (reviewId == appointmentId).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "appointmentId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "barberId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "serviceName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "rating": { "type": "number" },
+        "comment": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "appointmentId", "barberId", "customerId", "customerName", "serviceName", "rating", "comment", "createdAt"]
     },
     "ContactMessage": {
       "title": "Contact Message",
@@ -294,7 +322,11 @@
     },
     "/notifications/{notifId}": {
       "schema": { "$ref": "#/entities/Notification" },
-      "description": "In-app notifications scoped to recipient."
+      "description": "In-app notifications scoped to recipient (and observable by Admin)."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Verified customer ratings & reviews (1 per completed booking, reviewId == appointmentId)."
     },
     "/contact_messages/{messageId}": {
       "schema": { "$ref": "#/entities/ContactMessage" },

@@ -181,9 +181,11 @@ service cloud.firestore {
           'id', 'name', 'description', 'price', 'durationMinutes', 'category', 'isActive', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'name', 'description', 'price', 'durationMinutes', 'imageUrl', 'category', 'isActive', 'createdAt', 'updatedAt'
+          'id', 'barberId', 'barberName', 'name', 'description', 'price', 'durationMinutes', 'imageUrl', 'category', 'isActive', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
+        && (!('barberId' in data) || isValidId(data.barberId))
+        && (!('barberName' in data) || (data.barberName is string && data.barberName.size() >= 1 && data.barberName.size() <= 100))
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
         && data.description is string && data.description.size() <= 600
         && data.price is number && data.price >= 0 && data.price <= 100000
@@ -203,13 +205,14 @@ service cloud.firestore {
           'status', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'id', 'slotId', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
+          'id', 'slotId', 'slotIds', 'customerId', 'customerName', 'customerEmail', 'customerPhone',
           'barberId', 'barberName', 'barberRateQar', 'serviceId', 'serviceName',
           'servicePrice', 'serviceDuration', 'date', 'timeSlot', 'endTime', 'notes',
           'status', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.id)
         && isValidId(data.slotId)
+        && (!('slotIds' in data) || isValidStringList(data.slotIds, 16))
         && isValidId(data.customerId)
         && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
         && data.customerEmail is string && data.customerEmail.size() <= 160
@@ -237,7 +240,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'slotId', 'barberId', 'barberOwnerId', 'ownerId', 'appointmentId',
-          'date', 'timeSlot', 'active', 'createdAt', 'updatedAt'
+          'date', 'timeSlot', 'endTime', 'durationMinutes', 'active', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.slotId)
         && isValidId(data.barberId)
@@ -246,6 +249,8 @@ service cloud.firestore {
         && isValidId(data.appointmentId)
         && isValidDateStr(data.date)
         && isValidTimeStr(data.timeSlot)
+        && (!('endTime' in data) || isValidTimeStr(data.endTime))
+        && (!('durationMinutes' in data) || (data.durationMinutes is number && data.durationMinutes >= 5 && data.durationMinutes <= 480))
         && data.active is bool
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -256,7 +261,8 @@ service cloud.firestore {
           'id', 'senderId', 'recipientId', 'recipientRole', 'title', 'message', 'isRead', 'createdAt'
         ])
         && data.keys().hasOnly([
-          'id', 'senderId', 'recipientId', 'recipientRole', 'title', 'message', 'appointmentId', 'isRead', 'createdAt'
+          'id', 'senderId', 'recipientId', 'recipientRole', 'title', 'message', 'appointmentId',
+          'customerName', 'barberName', 'serviceName', 'date', 'timeSlot', 'status', 'isRead', 'createdAt'
         ])
         && isValidId(data.id)
         && isValidId(data.senderId)
@@ -265,7 +271,31 @@ service cloud.firestore {
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
         && data.message is string && data.message.size() >= 1 && data.message.size() <= 500
         && (!('appointmentId' in data) || (data.appointmentId is string && data.appointmentId.size() <= 128))
+        && (!('customerName' in data) || (data.customerName is string && data.customerName.size() <= 100))
+        && (!('barberName' in data) || (data.barberName is string && data.barberName.size() <= 100))
+        && (!('serviceName' in data) || (data.serviceName is string && data.serviceName.size() <= 100))
+        && (!('date' in data) || (data.date is string && data.date.size() <= 10))
+        && (!('timeSlot' in data) || (data.timeSlot is string && data.timeSlot.size() <= 5))
+        && (!('status' in data) || (data.status is string && data.status.size() <= 20))
         && data.isRead is bool
+        && data.createdAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll([
+          'id', 'appointmentId', 'barberId', 'customerId', 'customerName', 'serviceName', 'rating', 'comment', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'appointmentId', 'barberId', 'customerId', 'customerName', 'serviceName', 'rating', 'comment', 'createdAt'
+        ])
+        && isValidId(data.id)
+        && isValidId(data.appointmentId)
+        && isValidId(data.barberId)
+        && isValidId(data.customerId)
+        && data.customerName is string && data.customerName.size() >= 1 && data.customerName.size() <= 100
+        && data.serviceName is string && data.serviceName.size() >= 1 && data.serviceName.size() <= 100
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() <= 1000
         && data.createdAt is timestamp;
     }
 
@@ -451,21 +481,40 @@ service cloud.firestore {
       allow get: if isValidId(serviceId);
       allow list: if true;
 
-      allow create: if isAdmin()
-        && isValidId(serviceId)
+      allow create: if isValidId(serviceId)
         && isValidService(incoming())
         && incoming().id == serviceId
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isSignedIn()
+            && 'barberId' in incoming()
+            && incoming().barberId == request.auth.uid
+            && exists(/databases/$(database)/documents/barbers_public/$(request.auth.uid))
+          )
+        );
 
-      allow update: if isAdmin()
-        && isValidId(serviceId)
+      allow update: if isValidId(serviceId)
         && isValidService(incoming())
         && incoming().id == existing().id
         && incoming().createdAt == existing().createdAt
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isSignedIn()
+            && 'barberId' in existing()
+            && existing().barberId == request.auth.uid
+            && incoming().barberId == existing().barberId
+          )
+        );
 
-      allow delete: if isValidId(serviceId) && isAdmin();
+      allow delete: if isValidId(serviceId) && (
+        isAdmin() ||
+        (isSignedIn() && 'barberId' in existing() && existing().barberId == request.auth.uid)
+      );
     }
 
     match /appointments/{appointmentId} {
@@ -498,7 +547,6 @@ service cloud.firestore {
       allow update: if isValidId(appointmentId)
         && isValidAppointment(incoming())
         && incoming().id == existing().id
-        && incoming().slotId == existing().slotId
         && incoming().customerId == existing().customerId
         && incoming().barberId == existing().barberId
         && incoming().createdAt == existing().createdAt
@@ -507,6 +555,7 @@ service cloud.firestore {
         && (
           isAdmin() ||
           (
+            incoming().slotId == existing().slotId &&
             !isTerminalAppointmentStatus(existing().status) &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
             (
@@ -518,6 +567,16 @@ service cloud.firestore {
                 incoming().status == 'cancelled'
               ))
             )
+          ) ||
+          (
+            !isTerminalAppointmentStatus(existing().status) &&
+            (existing().customerId == request.auth.uid || existing().barberId == request.auth.uid) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'date', 'timeSlot', 'endTime', 'slotId', 'slotIds', 'updatedAt'
+            ]) &&
+            existsAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId)) &&
+            getAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId)).data.appointmentId == appointmentId &&
+            getAfter(/databases/$(database)/documents/booking_slots/$(incoming().slotId)).data.active == true
           )
         );
 
@@ -537,11 +596,17 @@ service cloud.firestore {
         && isValidId(slotId)
         && isValidBookingSlot(incoming())
         && incoming().slotId == slotId
-        && incoming().ownerId == request.auth.uid
         && incoming().active == true
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
-        && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId));
+        && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId))
+        && (
+          incoming().ownerId == request.auth.uid ||
+          (
+            getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.barberId == request.auth.uid &&
+            incoming().ownerId == getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.customerId
+          )
+        );
 
       allow update: if isValidId(slotId)
         && isValidBookingSlot(incoming())
@@ -562,9 +627,17 @@ service cloud.firestore {
           (
             existing().active == false
             && incoming().active == true
-            && incoming().ownerId == request.auth.uid
             && existsAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId))
-            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerId', 'appointmentId', 'active', 'updatedAt'])
+            && (
+              incoming().ownerId == request.auth.uid ||
+              (
+                getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.barberId == request.auth.uid &&
+                incoming().ownerId == getAfter(/databases/$(database)/documents/appointments/$(incoming().appointmentId)).data.customerId
+              )
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'ownerId', 'appointmentId', 'active', 'endTime', 'durationMinutes', 'updatedAt'
+            ])
           )
         );
 
@@ -573,10 +646,10 @@ service cloud.firestore {
 
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && isSignedIn() && (
-        (isAdmin() && existing().recipientRole == 'admin') ||
+        isAdmin() ||
         existing().recipientId == request.auth.uid
       );
-      allow list: if (isAdmin() && existing().recipientRole == 'admin')
+      allow list: if isAdmin()
         || (isSignedIn() && existing().recipientId == request.auth.uid);
 
       allow create: if isSignedIn()
@@ -596,7 +669,7 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && isSignedIn()
         && (
-          (isAdmin() && existing().recipientRole == 'admin') ||
+          isAdmin() ||
           existing().recipientId == request.auth.uid
         )
         && incoming().diff(existing()).affectedKeys().hasOnly(['isRead']);
@@ -605,6 +678,26 @@ service cloud.firestore {
         isAdmin() ||
         (isSignedIn() && existing().recipientId == request.auth.uid)
       );
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if true;
+
+      allow create: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidReview(incoming())
+        && incoming().id == reviewId
+        && incoming().appointmentId == reviewId
+        && incoming().customerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/appointments/$(reviewId))
+        && get(/databases/$(database)/documents/appointments/$(reviewId)).data.customerId == request.auth.uid
+        && get(/databases/$(database)/documents/appointments/$(reviewId)).data.barberId == incoming().barberId
+        && get(/databases/$(database)/documents/appointments/$(reviewId)).data.status == 'completed';
+
+      allow update: if false;
+      allow delete: if isValidId(reviewId) && isAdmin();
     }
 
     match /contact_messages/{messageId} {

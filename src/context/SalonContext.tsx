@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   collection,
@@ -24,6 +24,7 @@ import {
   AppointmentStatus,
   AuthModalState,
   BarberProfile,
+  BarberReview,
   BarberSchedule,
   BarberServiceItem,
   BookingSlot,
@@ -35,7 +36,11 @@ import {
   UserAccount,
   UserRole,
 } from '../types/salon';
-import { getBarberServices, sanitizeServiceMenu } from '../utils/barberServices';
+import {
+  getBarberRatingStats,
+  getBarberServices,
+  sanitizeServiceMenu,
+} from '../utils/barberServices';
 import {
   auth,
   db,
@@ -58,10 +63,18 @@ import {
   syncSalonDataToSheets,
 } from '../services/googleSheets';
 import {
+  getBrowserNotificationPermission,
+  PushPermissionState,
+  requestBrowserPushPermission,
+  showForegroundBrowserNotification,
+} from '../services/pushNotifications';
+import {
+  computeSlotBucketIds,
   createDefaultSchedule,
   formatTime12Hour,
   generateBookingId,
   generateId,
+  makeSlotDocId,
   minutesToTime,
   timeToMinutes,
 } from '../utils/schedule';
@@ -98,7 +111,59 @@ function isValidAvatarStr(url?: string): string | undefined {
 }
 
 function makeSlotId(barberId: string, date: string, timeSlot: string): string {
-  return `${barberId}_${date}_${timeSlot.replace(':', '-')}`;
+  return makeSlotDocId(barberId, date, timeSlot);
+}
+
+function mapAppointmentDoc(id: string, d: Record<string, unknown>): Appointment {
+  return {
+    id: String(d.id || id),
+    slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
+    slotIds: Array.isArray(d.slotIds)
+      ? d.slotIds.filter((x): x is string => typeof x === 'string')
+      : undefined,
+    customerId: String(d.customerId || ''),
+    customerName: String(d.customerName || ''),
+    customerEmail: String(d.customerEmail || ''),
+    customerPhone: String(d.customerPhone || ''),
+    barberId: String(d.barberId || ''),
+    barberName: String(d.barberName || ''),
+    barberRateQar: Number(d.barberRateQar ?? 0),
+    serviceId: String(d.serviceId || ''),
+    serviceName: String(d.serviceName || ''),
+    servicePrice: Number(d.servicePrice ?? 0),
+    serviceDuration: Number(d.serviceDuration ?? 30),
+    date: String(d.date || ''),
+    timeSlot: String(d.timeSlot || ''),
+    endTime: String(d.endTime || ''),
+    notes: String(d.notes || ''),
+    status: (d.status as AppointmentStatus) || 'pending',
+    createdAt: toIso(d.createdAt),
+    updatedAt: toIso(d.updatedAt),
+  };
+}
+
+function mapNotificationDoc(
+  id: string,
+  d: Record<string, unknown>,
+  fallbackRecipientId: string,
+  fallbackRole: UserRole
+): AppNotification {
+  return {
+    id: String(d.id || id),
+    recipientId: String(d.recipientId || fallbackRecipientId),
+    recipientRole: (d.recipientRole as UserRole) || fallbackRole,
+    title: String(d.title || ''),
+    message: String(d.message || ''),
+    appointmentId: typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
+    customerName: typeof d.customerName === 'string' ? d.customerName : undefined,
+    barberName: typeof d.barberName === 'string' ? d.barberName : undefined,
+    serviceName: typeof d.serviceName === 'string' ? d.serviceName : undefined,
+    date: typeof d.date === 'string' ? d.date : undefined,
+    timeSlot: typeof d.timeSlot === 'string' ? d.timeSlot : undefined,
+    status: typeof d.status === 'string' ? d.status : undefined,
+    isRead: Boolean(d.isRead),
+    createdAt: toIso(d.createdAt),
+  };
 }
 
 function getSavedIntent(): UserRole | null {
@@ -151,7 +216,7 @@ function mapPublicBarberDoc(id: string, d: Record<string, unknown>): BarberProfi
     approvalStatus: (d.approvalStatus as BarberProfile['approvalStatus']) || 'pending',
     profileCompleted: Boolean(d.profileCompleted),
     isActive: d.isActive !== false,
-    rating: Number(d.rating ?? 5.0),
+    rating: Number(d.rating ?? 0),
     reviewCount: Number(d.reviewCount ?? 0),
     createdAt: toIso(d.createdAt),
     updatedAt: toIso(d.updatedAt),
@@ -208,6 +273,7 @@ interface SalonContextValue {
   customers: CustomerProfile[];
   schedules: Record<string, BarberSchedule>;
   services: SalonService[];
+  reviews: BarberReview[];
   appointments: Appointment[];
   bookedSlots: BookingSlot[];
   notifications: AppNotification[];
@@ -215,6 +281,8 @@ interface SalonContextValue {
   currentUser: UserAccount | null;
   currentBarber: BarberProfile | null;
   currentCustomer: CustomerProfile | null;
+  notificationPermission: PushPermissionState;
+  enableBrowserNotifications: () => Promise<{ ok: boolean; note?: string }>;
 
   // Real Google Sheets OAuth state (token kept STRICTLY in memory)
   googleUser: User | null;
@@ -307,6 +375,28 @@ interface SalonContextValue {
     appointmentId: string,
     status: AppointmentStatus
   ) => Promise<ActionResult>;
+  rescheduleAppointment: (
+    appointmentId: string,
+    newDate: string,
+    newTimeSlot: string
+  ) => Promise<ActionResult>;
+
+  // Barber-owned "My Services" actions
+  addBarberService: (
+    service: Omit<SalonService, 'id' | 'barberId' | 'barberName' | 'createdAt' | 'updatedAt'>
+  ) => Promise<ActionResult>;
+  updateBarberService: (
+    id: string,
+    updates: Partial<Omit<SalonService, 'id' | 'barberId' | 'barberName' | 'createdAt' | 'updatedAt'>>
+  ) => Promise<ActionResult>;
+  deleteBarberService: (id: string) => Promise<ActionResult>;
+
+  // Customer Ratings & Reviews
+  submitReview: (input: {
+    appointmentId: string;
+    rating: number;
+    comment: string;
+  }) => Promise<ActionResult>;
 
   // Admin actions
   setBarberApproval: (
@@ -375,10 +465,16 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   const [customers, setCustomers] = useState<CustomerProfile[]>([]);
   const [schedules, setSchedules] = useState<Record<string, BarberSchedule>>({});
   const [services, setServices] = useState<SalonService[]>([]);
+  const [reviews, setReviews] = useState<BarberReview[]>([]);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [bookedSlots, setBookedSlots] = useState<BookingSlot[]>([]);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [contactMessages, setContactMessages] = useState<ContactMessage[]>([]);
+  const [notificationPermission, setNotificationPermission] = useState<PushPermissionState>(
+    () => getBrowserNotificationPermission()
+  );
+  const seenNotifIdsRef = useRef<Set<string>>(new Set());
+  const notifHydratedRef = useRef(false);
 
   // Google Sheets link metadata (from settings/salon for Admin)
   const [spreadsheetId, setSpreadsheetId] = useState<string | null>(null);
@@ -431,6 +527,8 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         setAppointments([]);
         setNotifications([]);
         setContactMessages([]);
+        seenNotifIdsRef.current = new Set();
+        notifHydratedRef.current = false;
         setCloudLoading(false);
         setCloudError(null);
         setAuthReady(true);
@@ -494,12 +592,14 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   // --- Public live listeners (work on Homepage even before sign-in) ---
   useEffect(() => {
     const unsubServices = onSnapshot(
-      query(collection(db, 'services'), limit(60)),
+      query(collection(db, 'services'), limit(200)),
       (snap) => {
         const list: SalonService[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
           return {
             id: String(d.id || docSnap.id),
+            barberId: typeof d.barberId === 'string' ? d.barberId : undefined,
+            barberName: typeof d.barberName === 'string' ? d.barberName : undefined,
             name: String(d.name || ''),
             description: String(d.description || ''),
             price: Number(d.price ?? 0),
@@ -516,6 +616,31 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       },
       (err) => {
         console.error('Services listener error:', err);
+      }
+    );
+
+    const unsubReviews = onSnapshot(
+      query(collection(db, 'reviews'), limit(300)),
+      (snap) => {
+        const list: BarberReview[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: String(d.id || docSnap.id),
+            appointmentId: String(d.appointmentId || docSnap.id),
+            barberId: String(d.barberId || ''),
+            customerId: String(d.customerId || ''),
+            customerName: String(d.customerName || 'Customer'),
+            serviceName: String(d.serviceName || ''),
+            rating: Number(d.rating ?? 0),
+            comment: String(d.comment || ''),
+            createdAt: toIso(d.createdAt),
+          };
+        });
+        list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+        setReviews(list);
+      },
+      (err) => {
+        console.error('Reviews listener error:', err);
       }
     );
 
@@ -559,7 +684,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     );
 
     const unsubSlots = onSnapshot(
-      query(collection(db, 'booking_slots'), where('active', '==', true), limit(400)),
+      query(collection(db, 'booking_slots'), where('active', '==', true), limit(500)),
       (snap) => {
         const list: BookingSlot[] = snap.docs.map((docSnap) => {
           const d = docSnap.data();
@@ -571,6 +696,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             appointmentId: String(d.appointmentId || ''),
             date: String(d.date || ''),
             timeSlot: String(d.timeSlot || ''),
+            endTime: typeof d.endTime === 'string' ? d.endTime : undefined,
+            durationMinutes:
+              typeof d.durationMinutes === 'number' ? d.durationMinutes : undefined,
             active: d.active !== false,
           };
         });
@@ -583,6 +711,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
 
     return () => {
       unsubServices();
+      unsubReviews();
       unsubSchedules();
       unsubApprovedBarbers();
       unsubSlots();
@@ -674,31 +803,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         onSnapshot(
           query(collection(db, 'appointments'), limit(300)),
           (snap) => {
-            const list: Appointment[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
-                customerId: String(d.customerId || ''),
-                customerName: String(d.customerName || ''),
-                customerEmail: String(d.customerEmail || ''),
-                customerPhone: String(d.customerPhone || ''),
-                barberId: String(d.barberId || ''),
-                barberName: String(d.barberName || ''),
-                barberRateQar: Number(d.barberRateQar ?? 0),
-                serviceId: String(d.serviceId || ''),
-                serviceName: String(d.serviceName || ''),
-                servicePrice: Number(d.servicePrice ?? 0),
-                serviceDuration: Number(d.serviceDuration ?? 30),
-                date: String(d.date || ''),
-                timeSlot: String(d.timeSlot || ''),
-                endTime: String(d.endTime || ''),
-                notes: String(d.notes || ''),
-                status: (d.status as AppointmentStatus) || 'pending',
-                createdAt: toIso(d.createdAt),
-                updatedAt: toIso(d.updatedAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapAppointmentDoc(docSnap.id, docSnap.data())
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setAppointments(list);
             markDone('appointments');
@@ -709,27 +816,25 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
 
       unsubs.push(
         onSnapshot(
-          query(
-            collection(db, 'notifications'),
-            where('recipientRole', '==', 'admin'),
-            limit(100)
-          ),
+          query(collection(db, 'notifications'), limit(200)),
           (snap) => {
-            const list: AppNotification[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                recipientId: String(d.recipientId || 'admin-owner'),
-                recipientRole: 'admin',
-                title: String(d.title || ''),
-                message: String(d.message || ''),
-                appointmentId:
-                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
-                isRead: Boolean(d.isRead),
-                createdAt: toIso(d.createdAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapNotificationDoc(docSnap.id, docSnap.data(), 'admin-owner', 'admin')
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            if (notifHydratedRef.current) {
+              list.forEach((n) => {
+                if (
+                  n.recipientRole === 'admin' &&
+                  !n.isRead &&
+                  !seenNotifIdsRef.current.has(n.id)
+                ) {
+                  showForegroundBrowserNotification(n.title, n.message);
+                }
+              });
+            }
+            list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            notifHydratedRef.current = true;
             setNotifications(list);
           },
           (err) => console.error('Admin notifications listener error:', err)
@@ -811,31 +916,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         onSnapshot(
           query(collection(db, 'appointments'), where('barberId', '==', uid), limit(200)),
           (snap) => {
-            const list: Appointment[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
-                customerId: String(d.customerId || ''),
-                customerName: String(d.customerName || ''),
-                customerEmail: String(d.customerEmail || ''),
-                customerPhone: String(d.customerPhone || ''),
-                barberId: String(d.barberId || ''),
-                barberName: String(d.barberName || ''),
-                barberRateQar: Number(d.barberRateQar ?? 0),
-                serviceId: String(d.serviceId || ''),
-                serviceName: String(d.serviceName || ''),
-                servicePrice: Number(d.servicePrice ?? 0),
-                serviceDuration: Number(d.serviceDuration ?? 30),
-                date: String(d.date || ''),
-                timeSlot: String(d.timeSlot || ''),
-                endTime: String(d.endTime || ''),
-                notes: String(d.notes || ''),
-                status: (d.status as AppointmentStatus) || 'pending',
-                createdAt: toIso(d.createdAt),
-                updatedAt: toIso(d.updatedAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapAppointmentDoc(docSnap.id, docSnap.data())
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setAppointments(list);
           },
@@ -851,21 +934,19 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             limit(100)
           ),
           (snap) => {
-            const list: AppNotification[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                recipientId: String(d.recipientId || uid),
-                recipientRole: (d.recipientRole as UserRole) || 'barber',
-                title: String(d.title || ''),
-                message: String(d.message || ''),
-                appointmentId:
-                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
-                isRead: Boolean(d.isRead),
-                createdAt: toIso(d.createdAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapNotificationDoc(docSnap.id, docSnap.data(), uid, 'barber')
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            if (notifHydratedRef.current) {
+              list.forEach((n) => {
+                if (!n.isRead && !seenNotifIdsRef.current.has(n.id)) {
+                  showForegroundBrowserNotification(n.title, n.message);
+                }
+              });
+            }
+            list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            notifHydratedRef.current = true;
             setNotifications(list);
           },
           (err) => console.error('Barber notifications error:', err)
@@ -901,31 +982,9 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         onSnapshot(
           query(collection(db, 'appointments'), where('customerId', '==', uid), limit(200)),
           (snap) => {
-            const list: Appointment[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                slotId: typeof d.slotId === 'string' ? d.slotId : undefined,
-                customerId: String(d.customerId || ''),
-                customerName: String(d.customerName || ''),
-                customerEmail: String(d.customerEmail || ''),
-                customerPhone: String(d.customerPhone || ''),
-                barberId: String(d.barberId || ''),
-                barberName: String(d.barberName || ''),
-                barberRateQar: Number(d.barberRateQar ?? 0),
-                serviceId: String(d.serviceId || ''),
-                serviceName: String(d.serviceName || ''),
-                servicePrice: Number(d.servicePrice ?? 0),
-                serviceDuration: Number(d.serviceDuration ?? 30),
-                date: String(d.date || ''),
-                timeSlot: String(d.timeSlot || ''),
-                endTime: String(d.endTime || ''),
-                notes: String(d.notes || ''),
-                status: (d.status as AppointmentStatus) || 'pending',
-                createdAt: toIso(d.createdAt),
-                updatedAt: toIso(d.updatedAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapAppointmentDoc(docSnap.id, docSnap.data())
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
             setAppointments(list);
           },
@@ -941,21 +1000,19 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
             limit(100)
           ),
           (snap) => {
-            const list: AppNotification[] = snap.docs.map((docSnap) => {
-              const d = docSnap.data();
-              return {
-                id: String(d.id || docSnap.id),
-                recipientId: String(d.recipientId || uid),
-                recipientRole: (d.recipientRole as UserRole) || 'customer',
-                title: String(d.title || ''),
-                message: String(d.message || ''),
-                appointmentId:
-                  typeof d.appointmentId === 'string' ? d.appointmentId : undefined,
-                isRead: Boolean(d.isRead),
-                createdAt: toIso(d.createdAt),
-              };
-            });
+            const list = snap.docs.map((docSnap) =>
+              mapNotificationDoc(docSnap.id, docSnap.data(), uid, 'customer')
+            );
             list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+            if (notifHydratedRef.current) {
+              list.forEach((n) => {
+                if (!n.isRead && !seenNotifIdsRef.current.has(n.id)) {
+                  showForegroundBrowserNotification(n.title, n.message);
+                }
+              });
+            }
+            list.forEach((n) => seenNotifIdsRef.current.add(n.id));
+            notifHydratedRef.current = true;
             setNotifications(list);
           },
           (err) => console.error('Customer notifications error:', err)
@@ -969,13 +1026,23 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
   }, [authReady, firebaseUser, activeRole, isVerifiedAdminUser]);
 
   // --- Merged views (STRICT PRIVACY: customers only ever see publicBarbers!) ---
+  // Ratings & reviewCount are strictly calculated from REAL /reviews documents.
   const barbers = useMemo<BarberProfile[]>(() => {
+    const attachRealStats = (pub: BarberProfile): BarberProfile => {
+      const stats = getBarberRatingStats(pub.id, reviews);
+      return {
+        ...pub,
+        rating: stats.average,
+        reviewCount: stats.count,
+      };
+    };
     if (cloudAdminConnected) {
       const merged = adminPublicBarbers.map((pub) => {
         const priv = privateBarberMap[pub.id];
-        if (!priv) return pub;
+        const withStats = attachRealStats(pub);
+        if (!priv) return withStats;
         return {
-          ...pub,
+          ...withStats,
           email: priv.email,
           qid: priv.qid,
           dateOfBirth: priv.dateOfBirth,
@@ -989,8 +1056,8 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       });
       return merged;
     }
-    return publicBarbers;
-  }, [cloudAdminConnected, adminPublicBarbers, privateBarberMap, publicBarbers]);
+    return publicBarbers.map(attachRealStats);
+  }, [cloudAdminConnected, adminPublicBarbers, privateBarberMap, publicBarbers, reviews]);
 
   const currentBarber = useMemo<BarberProfile | null>(() => {
     if (activeRole !== 'barber' || !firebaseUser) return null;
@@ -1834,10 +1901,10 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  // --- Atomic Double-Booking-Proof Appointment Creation ---
+  // --- Atomic Overlap-Safe Double-Booking-Proof Appointment Creation ---
   const bookAppointment: SalonContextValue['bookAppointment'] = async (input) => {
     if (!firebaseUser || activeRole !== 'customer') {
-      return { ok: false, error: 'Sign in with Google as a Customer to book.' };
+      return { ok: false, error: 'Sign in as a Customer to book.' };
     }
     const barber = publicBarbers.find(
       (b) =>
@@ -1855,45 +1922,75 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       return { ok: false, error: 'Selected service is no longer offered by this barber.' };
     }
 
-    const slotId = makeSlotId(input.barberId, input.date, input.timeSlot);
-    const appointmentId = generateBookingId();
-    const endTime = minutesToTime(
-      timeToMinutes(input.timeSlot) + service.durationMinutes
+    const durationMinutes = Math.min(240, Math.max(15, Number(service.durationMinutes) || 30));
+    const slotIds = computeSlotBucketIds(
+      barber.id,
+      input.date,
+      input.timeSlot,
+      durationMinutes
     );
+    const primarySlotId = slotIds[0];
+    const appointmentId = generateBookingId();
+    const endTime = minutesToTime(timeToMinutes(input.timeSlot) + durationMinutes);
 
     const apptRef = doc(db, 'appointments', appointmentId);
-    const slotRef = doc(db, 'booking_slots', slotId);
 
     try {
       await runTransaction(db, async (tx) => {
-        const slotSnap = await tx.get(slotRef);
-        if (slotSnap.exists() && slotSnap.data()?.active === true) {
-          throw new Error('SLOT_TAKEN');
+        // 1) Read ALL covered 15-minute buckets first (Firestore requires reads before writes).
+        const bucketRefs = slotIds.map((id) => doc(db, 'booking_slots', id));
+        const bucketSnaps = await Promise.all(bucketRefs.map((ref) => tx.get(ref)));
+
+        for (const snap of bucketSnaps) {
+          if (snap.exists() && snap.data()?.active === true) {
+            throw new Error('SLOT_TAKEN');
+          }
         }
-        if (slotSnap.exists()) {
-          tx.update(slotRef, {
-            ownerId: firebaseUser.uid,
-            appointmentId,
-            active: true,
-            updatedAt: serverTimestamp(),
-          });
-        } else {
-          tx.set(slotRef, {
-            slotId,
-            barberId: barber.id,
-            barberOwnerId: barber.userId,
-            ownerId: firebaseUser.uid,
-            appointmentId,
-            date: input.date,
-            timeSlot: input.timeSlot,
-            active: true,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
-        }
+
+        // 2) Lock ALL covered buckets atomically so overlapping durations cannot double-book.
+        bucketRefs.forEach((ref, idx) => {
+          const snap = bucketSnaps[idx];
+          const bucketId = slotIds[idx];
+          const tickTime =
+            idx === 0
+              ? input.timeSlot
+              : (() => {
+                  const parts = bucketId.split('_');
+                  const last = parts[parts.length - 1] || input.timeSlot;
+                  return last.replace('-', ':');
+                })();
+          if (snap.exists()) {
+            tx.update(ref, {
+              ownerId: firebaseUser.uid,
+              appointmentId,
+              endTime,
+              durationMinutes,
+              active: true,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(ref, {
+              slotId: bucketId,
+              barberId: barber.id,
+              barberOwnerId: barber.userId,
+              ownerId: firebaseUser.uid,
+              appointmentId,
+              date: input.date,
+              timeSlot: tickTime,
+              endTime,
+              durationMinutes,
+              active: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+
+        // 3) Create the appointment referencing primary slotId + all slotIds.
         tx.set(apptRef, {
           id: appointmentId,
-          slotId,
+          slotId: primarySlotId,
+          slotIds,
           customerId: firebaseUser.uid,
           customerName: input.customerName.trim().slice(0, 100),
           customerEmail: (firebaseUser.email || '').slice(0, 160),
@@ -1904,7 +2001,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
           serviceId: service.id,
           serviceName: service.name.slice(0, 100),
           servicePrice: service.price,
-          serviceDuration: service.durationMinutes,
+          serviceDuration: durationMinutes,
           date: input.date,
           timeSlot: input.timeSlot,
           endTime,
@@ -1915,8 +2012,19 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         });
       });
 
-      // Notify barber & Admin live
+      // Notify BARBER, CUSTOMER (confirmation), and ADMIN with structured booking details.
+      const meta = {
+        appointmentId,
+        customerName: input.customerName.trim().slice(0, 100),
+        barberName: barber.fullName.slice(0, 100),
+        serviceName: service.name.slice(0, 100),
+        date: input.date,
+        timeSlot: input.timeSlot,
+        status: 'pending',
+      };
+      const timeLabel = formatTime12Hour(input.timeSlot);
       const notifBatch = writeBatch(db);
+
       const barberNotifId = generateId('notif');
       notifBatch.set(doc(db, 'notifications', barberNotifId), {
         id: barberNotifId,
@@ -1924,14 +2032,31 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         recipientId: barber.id,
         recipientRole: 'barber',
         title: 'New Booking Request',
-        message: `${input.customerName.trim()} requested ${service.name} (${appointmentId}) on ${input.date} at ${formatTime12Hour(input.timeSlot)}.`.slice(
+        message: `${meta.customerName} requested ${service.name} (${service.price} QAR) on ${input.date} at ${timeLabel}.`.slice(
           0,
           500
         ),
-        appointmentId,
+        ...meta,
         isRead: false,
         createdAt: serverTimestamp(),
       });
+
+      const customerNotifId = generateId('notif');
+      notifBatch.set(doc(db, 'notifications', customerNotifId), {
+        id: customerNotifId,
+        senderId: firebaseUser.uid,
+        recipientId: firebaseUser.uid,
+        recipientRole: 'customer',
+        title: 'Booking Confirmation Sent',
+        message: `Your booking ${appointmentId} with ${barber.fullName} for ${service.name} (${service.price} QAR) on ${input.date} at ${timeLabel} is pending confirmation.`.slice(
+          0,
+          500
+        ),
+        ...meta,
+        isRead: false,
+        createdAt: serverTimestamp(),
+      });
+
       const adminNotifId = generateId('notif');
       notifBatch.set(doc(db, 'notifications', adminNotifId), {
         id: adminNotifId,
@@ -1939,20 +2064,21 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         recipientId: 'admin-owner',
         recipientRole: 'admin',
         title: 'New Appointment Booked',
-        message: `${input.customerName.trim()} booked ${barber.fullName} for ${service.name} (${service.price} QAR) on ${input.date} at ${formatTime12Hour(input.timeSlot)}.`.slice(
+        message: `${meta.customerName} booked ${barber.fullName} for ${service.name} (${service.price} QAR) on ${input.date} at ${timeLabel}.`.slice(
           0,
           500
         ),
-        appointmentId,
+        ...meta,
         isRead: false,
         createdAt: serverTimestamp(),
       });
-      await notifBatch.commit().catch(() => {});
+      await notifBatch.commit().catch((err) => console.error('Notif batch error:', err));
 
       const nowIso = new Date().toISOString();
       const confirmed: Appointment = {
         id: appointmentId,
-        slotId,
+        slotId: primarySlotId,
+        slotIds,
         customerId: firebaseUser.uid,
         customerName: input.customerName.trim(),
         customerEmail: firebaseUser.email || '',
@@ -1963,7 +2089,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
         serviceId: service.id,
         serviceName: service.name,
         servicePrice: service.price,
-        serviceDuration: service.durationMinutes,
+        serviceDuration: durationMinutes,
         date: input.date,
         timeSlot: input.timeSlot,
         endTime,
@@ -1978,7 +2104,8 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       if (err instanceof Error && err.message === 'SLOT_TAKEN') {
         return {
           ok: false,
-          error: 'This time slot was just booked by another customer. Choose another time.',
+          error:
+            'This time slot overlaps with an existing booking. Please choose another available time.',
         };
       }
       const msg =
@@ -1989,7 +2116,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     }
   };
 
-  // --- Update Appointment Status (+ release slot on cancel/reject) ---
+  // --- Update Appointment Status (+ release ALL overlap buckets on cancel/reject) ---
   const updateAppointmentStatus: SalonContextValue['updateAppointmentStatus'] = async (
     appointmentId,
     nextStatus
@@ -2000,40 +2127,102 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     const appt = appointments.find((a) => a.id === appointmentId);
     if (!appt) return { ok: false, error: 'Appointment not found.' };
 
-    const slotId = appt.slotId || makeSlotId(appt.barberId, appt.date, appt.timeSlot);
+    const primarySlotId = appt.slotId || makeSlotId(appt.barberId, appt.date, appt.timeSlot);
+    const idsToRelease =
+      appt.slotIds && appt.slotIds.length > 0
+        ? appt.slotIds
+        : computeSlotBucketIds(
+            appt.barberId,
+            appt.date,
+            appt.timeSlot,
+            appt.serviceDuration || 30
+          );
+    if (!idsToRelease.includes(primarySlotId)) idsToRelease.unshift(primarySlotId);
+
     const releaseSlot = nextStatus === 'cancelled' || nextStatus === 'rejected';
 
     try {
-      const slotRef = doc(db, 'booking_slots', slotId);
-      const slotSnap = releaseSlot ? await getDoc(slotRef) : null;
+      const snaps = releaseSlot
+        ? await Promise.all(
+            idsToRelease.map((id) => getDoc(doc(db, 'booking_slots', id)))
+          )
+        : [];
       const batch = writeBatch(db);
       batch.update(doc(db, 'appointments', appointmentId), {
         status: nextStatus,
         updatedAt: serverTimestamp(),
       });
-      if (releaseSlot && slotSnap?.exists()) {
-        batch.update(slotRef, {
-          active: false,
-          updatedAt: serverTimestamp(),
+      if (releaseSlot) {
+        idsToRelease.forEach((id, idx) => {
+          const snap = snaps[idx];
+          if (snap?.exists() && snap.data()?.appointmentId === appt.id) {
+            batch.update(doc(db, 'booking_slots', id), {
+              active: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
         });
       }
-      const recipientId = activeRole === 'customer' ? appt.barberId : appt.customerId;
-      const recipientRole: UserRole = activeRole === 'customer' ? 'barber' : 'customer';
-      const notifId = generateId('notif');
-      batch.set(doc(db, 'notifications', notifId), {
-        id: notifId,
-        senderId: firebaseUser.uid,
-        recipientId,
-        recipientRole,
-        title: `Appointment ${nextStatus.charAt(0).toUpperCase() + nextStatus.slice(1)}`,
-        message: `Booking ${appt.id} (${appt.serviceName} on ${appt.date} at ${formatTime12Hour(appt.timeSlot)}) is now ${nextStatus}.`.slice(
-          0,
-          500
-        ),
+
+      const meta = {
         appointmentId: appt.id,
-        isRead: false,
-        createdAt: serverTimestamp(),
-      });
+        customerName: appt.customerName.slice(0, 100),
+        barberName: appt.barberName.slice(0, 100),
+        serviceName: appt.serviceName.slice(0, 100),
+        date: appt.date,
+        timeSlot: appt.timeSlot,
+        status: nextStatus,
+      };
+      const timeLabel = formatTime12Hour(appt.timeSlot);
+      const statusTitle = `Booking ${nextStatus.charAt(0).toUpperCase() + nextStatus.slice(1)}`;
+      const msgBody = `Booking ${appt.id} (${appt.serviceName} with ${appt.barberName} on ${appt.date} at ${timeLabel}) is now ${nextStatus}.`.slice(
+        0,
+        500
+      );
+
+      if (nextStatus === 'cancelled') {
+        // Notify BOTH customer and barber on cancellation
+        const custNotifId = generateId('notif');
+        batch.set(doc(db, 'notifications', custNotifId), {
+          id: custNotifId,
+          senderId: firebaseUser.uid,
+          recipientId: appt.customerId,
+          recipientRole: 'customer',
+          title: statusTitle,
+          message: msgBody,
+          ...meta,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+        const barberNotifId = generateId('notif');
+        batch.set(doc(db, 'notifications', barberNotifId), {
+          id: barberNotifId,
+          senderId: firebaseUser.uid,
+          recipientId: appt.barberId,
+          recipientRole: 'barber',
+          title: statusTitle,
+          message: msgBody,
+          ...meta,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      } else {
+        const recipientId = activeRole === 'customer' ? appt.barberId : appt.customerId;
+        const recipientRole: UserRole = activeRole === 'customer' ? 'barber' : 'customer';
+        const notifId = generateId('notif');
+        batch.set(doc(db, 'notifications', notifId), {
+          id: notifId,
+          senderId: firebaseUser.uid,
+          recipientId,
+          recipientRole,
+          title: statusTitle,
+          message: msgBody,
+          ...meta,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      }
+
       await batch.commit();
       showToast(`Appointment ${appt.id} updated to ${nextStatus}.`);
       return { ok: true };
@@ -2044,6 +2233,321 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
       showToast(msg, 'error');
       return { ok: false, error: msg };
     }
+  };
+
+  // --- Atomic Reschedule Appointment (releases old buckets, locks new buckets, notifies both parties) ---
+  const rescheduleAppointment: SalonContextValue['rescheduleAppointment'] = async (
+    appointmentId,
+    newDate,
+    newTimeSlot
+  ) => {
+    if (!firebaseUser || !activeRole) {
+      return { ok: false, error: 'You must be signed in to reschedule.' };
+    }
+    const appt = appointments.find((a) => a.id === appointmentId);
+    if (!appt) return { ok: false, error: 'Appointment not found.' };
+    if (['cancelled', 'rejected', 'completed'].includes(appt.status)) {
+      return { ok: false, error: 'This booking can no longer be rescheduled.' };
+    }
+    if (appt.date === newDate && appt.timeSlot === newTimeSlot) {
+      return { ok: false, error: 'Pick a different date or time slot.' };
+    }
+
+    const durationMinutes = Math.min(240, Math.max(15, Number(appt.serviceDuration) || 30));
+    const newEndTime = minutesToTime(timeToMinutes(newTimeSlot) + durationMinutes);
+    const oldIds =
+      appt.slotIds && appt.slotIds.length > 0
+        ? appt.slotIds
+        : computeSlotBucketIds(appt.barberId, appt.date, appt.timeSlot, durationMinutes);
+    if (appt.slotId && !oldIds.includes(appt.slotId)) oldIds.unshift(appt.slotId);
+    const newIds = computeSlotBucketIds(appt.barberId, newDate, newTimeSlot, durationMinutes);
+    const newPrimarySlotId = newIds[0];
+
+    try {
+      await runTransaction(db, async (tx) => {
+        const allIds = Array.from(new Set([...oldIds, ...newIds]));
+        const refs = allIds.map((id) => doc(db, 'booking_slots', id));
+        const snaps = await Promise.all(refs.map((r) => tx.get(r)));
+        const snapMap = new Map(allIds.map((id, i) => [id, snaps[i]]));
+
+        // Verify none of the NEW buckets are actively held by ANOTHER appointment.
+        for (const id of newIds) {
+          const s = snapMap.get(id);
+          if (s?.exists() && s.data()?.active === true && s.data()?.appointmentId !== appt.id) {
+            throw new Error('SLOT_TAKEN');
+          }
+        }
+
+        // Release old buckets that aren't part of the new reservation.
+        const newSet = new Set(newIds);
+        for (const id of oldIds) {
+          if (newSet.has(id)) continue;
+          const s = snapMap.get(id);
+          if (s?.exists() && s.data()?.appointmentId === appt.id) {
+            tx.update(doc(db, 'booking_slots', id), {
+              active: false,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        // Lock all new buckets atomically.
+        const barberOwnerId = appt.barberId;
+        newIds.forEach((id, idx) => {
+          const s = snapMap.get(id);
+          const tickTime =
+            idx === 0
+              ? newTimeSlot
+              : (() => {
+                  const parts = id.split('_');
+                  return (parts[parts.length - 1] || newTimeSlot).replace('-', ':');
+                })();
+          if (s?.exists()) {
+            tx.update(doc(db, 'booking_slots', id), {
+              ownerId: appt.customerId,
+              appointmentId: appt.id,
+              endTime: newEndTime,
+              durationMinutes,
+              active: true,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(doc(db, 'booking_slots', id), {
+              slotId: id,
+              barberId: appt.barberId,
+              barberOwnerId,
+              ownerId: appt.customerId,
+              appointmentId: appt.id,
+              date: newDate,
+              timeSlot: tickTime,
+              endTime: newEndTime,
+              durationMinutes,
+              active: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        });
+
+        tx.update(doc(db, 'appointments', appt.id), {
+          date: newDate,
+          timeSlot: newTimeSlot,
+          endTime: newEndTime,
+          slotId: newPrimarySlotId,
+          slotIds: newIds,
+          updatedAt: serverTimestamp(),
+        });
+      });
+
+      // Notify BOTH customer and barber + Admin
+      const timeLabel = formatTime12Hour(newTimeSlot);
+      const meta = {
+        appointmentId: appt.id,
+        customerName: appt.customerName.slice(0, 100),
+        barberName: appt.barberName.slice(0, 100),
+        serviceName: appt.serviceName.slice(0, 100),
+        date: newDate,
+        timeSlot: newTimeSlot,
+        status: appt.status,
+      };
+      const body = `Booking ${appt.id} (${appt.serviceName}) moved from ${appt.date} ${formatTime12Hour(appt.timeSlot)} to ${newDate} at ${timeLabel}.`.slice(
+        0,
+        500
+      );
+      const batch = writeBatch(db);
+      [
+        { recipientId: appt.customerId, recipientRole: 'customer' as UserRole },
+        { recipientId: appt.barberId, recipientRole: 'barber' as UserRole },
+        { recipientId: 'admin-owner', recipientRole: 'admin' as UserRole },
+      ].forEach(({ recipientId, recipientRole }) => {
+        const nid = generateId('notif');
+        batch.set(doc(db, 'notifications', nid), {
+          id: nid,
+          senderId: firebaseUser.uid,
+          recipientId,
+          recipientRole,
+          title: 'Appointment Rescheduled',
+          message: body,
+          ...meta,
+          isRead: false,
+          createdAt: serverTimestamp(),
+        });
+      });
+      await batch.commit().catch(() => {});
+
+      showToast(`Booking ${appt.id} rescheduled to ${newDate} at ${timeLabel}.`);
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof Error && err.message === 'SLOT_TAKEN') {
+        return {
+          ok: false,
+          error: 'Selected new slot is already booked. Please pick another time.',
+        };
+      }
+      const msg = err instanceof Error ? err.message : 'Could not reschedule appointment.';
+      console.error('rescheduleAppointment error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+  };
+
+  // --- Barber-owned "My Services" CRUD (stored cleanly in /services with barberId) ---
+  const addBarberService: SalonContextValue['addBarberService'] = async (serviceData) => {
+    if (!firebaseUser || activeRole !== 'barber') {
+      return { ok: false, error: 'Sign in as a Barber to add services.' };
+    }
+    const id = generateId('bsvc');
+    const barberName = (currentBarber?.fullName || firebaseUser.displayName || 'Barber').slice(
+      0,
+      100
+    );
+    try {
+      await setDoc(
+        doc(db, 'services', id),
+        stripUndefined({
+          id,
+          barberId: firebaseUser.uid,
+          barberName,
+          name: serviceData.name.trim().slice(0, 100),
+          description: serviceData.description.trim().slice(0, 600),
+          price: Math.min(100000, Math.max(0, Math.round(Number(serviceData.price) || 0))),
+          durationMinutes: Math.min(
+            480,
+            Math.max(5, Math.round(Number(serviceData.durationMinutes) || 30))
+          ),
+          imageUrl: isValidAvatarStr(serviceData.imageUrl),
+          category: (serviceData.category.trim() || 'Hair').slice(0, 50),
+          isActive: serviceData.isActive !== false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+      );
+      showToast(`Added "${serviceData.name}" (${serviceData.price} QAR).`);
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not add service.';
+      console.error('addBarberService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+  };
+
+  const updateBarberService: SalonContextValue['updateBarberService'] = async (
+    id,
+    updates
+  ) => {
+    if (!firebaseUser || activeRole !== 'barber') {
+      return { ok: false, error: 'Sign in as a Barber to edit services.' };
+    }
+    try {
+      await updateDoc(
+        doc(db, 'services', id),
+        stripUndefined({
+          name: updates.name?.trim().slice(0, 100),
+          description:
+            updates.description !== undefined
+              ? updates.description.trim().slice(0, 600)
+              : undefined,
+          price:
+            updates.price !== undefined
+              ? Math.min(100000, Math.max(0, Math.round(Number(updates.price))))
+              : undefined,
+          durationMinutes:
+            updates.durationMinutes !== undefined
+              ? Math.min(480, Math.max(5, Math.round(Number(updates.durationMinutes))))
+              : undefined,
+          imageUrl:
+            updates.imageUrl !== undefined
+              ? isValidAvatarStr(updates.imageUrl)
+              : undefined,
+          category: updates.category?.trim().slice(0, 50),
+          isActive: updates.isActive,
+          updatedAt: serverTimestamp(),
+        })
+      );
+      showToast('Service updated live.');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not update service.';
+      console.error('updateBarberService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+  };
+
+  const deleteBarberService: SalonContextValue['deleteBarberService'] = async (id) => {
+    if (!firebaseUser || activeRole !== 'barber') {
+      return { ok: false, error: 'Sign in as a Barber to delete services.' };
+    }
+    try {
+      await deleteDoc(doc(db, 'services', id));
+      showToast('Service deleted.');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not delete service.';
+      console.error('deleteBarberService error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+  };
+
+  // --- Verified Customer Reviews (1 review per completed booking) ---
+  const submitReview: SalonContextValue['submitReview'] = async ({
+    appointmentId,
+    rating,
+    comment,
+  }) => {
+    if (!firebaseUser || activeRole !== 'customer') {
+      return { ok: false, error: 'Sign in as a Customer to submit a review.' };
+    }
+    const appt = appointments.find(
+      (a) => a.id === appointmentId && a.customerId === firebaseUser.uid
+    );
+    if (!appt) {
+      return { ok: false, error: 'Booking not found.' };
+    }
+    if (appt.status !== 'completed') {
+      return { ok: false, error: 'Only completed bookings can be reviewed.' };
+    }
+    if (reviews.some((r) => r.appointmentId === appointmentId)) {
+      return { ok: false, error: 'You have already reviewed this booking.' };
+    }
+    const safeRating = Math.min(5, Math.max(1, Math.round(Number(rating) || 5)));
+    try {
+      await setDoc(doc(db, 'reviews', appointmentId), {
+        id: appointmentId,
+        appointmentId,
+        barberId: appt.barberId,
+        customerId: firebaseUser.uid,
+        customerName: (
+          currentCustomer?.fullName ||
+          appt.customerName ||
+          firebaseUser.displayName ||
+          'Customer'
+        ).slice(0, 100),
+        serviceName: (appt.serviceName || 'Grooming').slice(0, 100),
+        rating: safeRating,
+        comment: comment.trim().slice(0, 1000),
+        createdAt: serverTimestamp(),
+      });
+      showToast('Thank you! Your review is now live.');
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not submit review.';
+      console.error('submitReview error:', err);
+      showToast(msg, 'error');
+      return { ok: false, error: msg };
+    }
+  };
+
+  const enableBrowserNotifications = async () => {
+    const res = await requestBrowserPushPermission();
+    setNotificationPermission(res.permission);
+    if (res.permission === 'granted') {
+      showToast(res.note || 'Browser notifications enabled.');
+      return { ok: true, note: res.note };
+    }
+    return { ok: false, note: res.note };
   };
 
   // --- Admin: Approve / Reject Barber ---
@@ -2310,6 +2814,7 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     customers,
     schedules,
     services: effectiveServices,
+    reviews,
     appointments,
     bookedSlots,
     notifications,
@@ -2317,6 +2822,8 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     currentUser,
     currentBarber,
     currentCustomer,
+    notificationPermission,
+    enableBrowserNotifications,
     googleUser: firebaseUser,
     sheetsConnected: Boolean(sheetsAccessToken),
     spreadsheetId,
@@ -2342,6 +2849,11 @@ export const SalonProvider: React.FC<{ children: React.ReactNode }> = ({
     saveBarberSchedule,
     bookAppointment,
     updateAppointmentStatus,
+    rescheduleAppointment,
+    addBarberService,
+    updateBarberService,
+    deleteBarberService,
+    submitReview,
     setBarberApproval,
     toggleBarberActive,
     addService,

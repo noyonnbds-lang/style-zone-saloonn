@@ -9,15 +9,24 @@ import {
   Upload,
   Lock,
   Trash2,
+  Scissors,
+  Bell,
 } from 'lucide-react';
 import { NATIONALITIES } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
 import { BarberServiceItem, DAY_KEYS, DAY_SHORT_LABELS, DayKey, Gender } from '../../types/salon';
-import { getInitialServiceMenuForForm } from '../../utils/barberServices';
+import {
+  getBarberRatingStats,
+  getInitialServiceMenuForForm,
+  RATING_LABELS,
+} from '../../utils/barberServices';
 import { compressImageFile } from '../../utils/image';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
+import { StarRatingBadge } from '../shared/StarRating';
+import { NotificationCenter } from '../shared/NotificationCenter';
+import { BarberServicesManager } from './BarberServicesManager';
 import { ScheduleManager } from './ScheduleManager';
 import { ServiceMenuEditor } from './ServiceMenuEditor';
 import {
@@ -28,9 +37,11 @@ import {
 
 type BarberTab =
   | 'dashboard'
+  | 'my-services'
   | 'profile'
   | 'schedule'
   | 'appointments'
+  | 'notifications'
   | 'history'
   | 'settings';
 
@@ -40,6 +51,8 @@ export const BarberPortal: React.FC = () => {
     currentBarber,
     appointments,
     schedules,
+    reviews,
+    notifications,
     saveBarberProfile,
     saveBarberSchedule,
     updateAppointmentStatus,
@@ -123,12 +136,39 @@ export const BarberPortal: React.FC = () => {
     apptFilter === 'all' ? true : a.status === apptFilter
   );
 
+  const myNotifications = useMemo(
+    () =>
+      currentUser
+        ? notifications.filter((n) => n.recipientId === currentUser.id)
+        : [],
+    [notifications, currentUser]
+  );
+  const unreadNotifCount = myNotifications.filter((n) => !n.isRead).length;
+
+  const myReviews = useMemo(
+    () =>
+      currentBarber
+        ? reviews
+            .filter((r) => r.barberId === currentBarber.id)
+            .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+        : [],
+    [reviews, currentBarber]
+  );
+  const myRatingStats = useMemo(
+    () =>
+      currentBarber
+        ? getBarberRatingStats(currentBarber.id, reviews)
+        : { average: 0, count: 0 },
+    [currentBarber, reviews]
+  );
+
   if (!currentUser || !currentBarber) return null;
 
   const barberSchedule = schedules[currentBarber.id];
 
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
+    { id: 'my-services', label: 'My Services', icon: Scissors },
     { id: 'profile', label: 'My Profile', icon: UserCircle },
     { id: 'schedule', label: 'My Schedule', icon: CalendarCog },
     {
@@ -136,6 +176,12 @@ export const BarberPortal: React.FC = () => {
       label: 'Appointments',
       icon: ClipboardList,
       badgeCount: pendingAppointments.length,
+    },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badgeCount: unreadNotifCount,
     },
     { id: 'history', label: 'Booking History', icon: History },
     { id: 'settings', label: 'Settings', icon: Settings },
@@ -175,7 +221,11 @@ export const BarberPortal: React.FC = () => {
   const titles: Record<BarberTab, { title: string; sub: string }> = {
     dashboard: {
       title: `Welcome, ${currentBarber.fullName}`,
-      sub: 'Daily overview of your chair requests and availability.',
+      sub: 'Daily overview of your chair requests, ratings, and availability.',
+    },
+    'my-services': {
+      title: 'My Services',
+      sub: 'Add, edit, price (QAR), pause, or delete the services customers can book.',
     },
     profile: {
       title: 'My Profile & Private Details',
@@ -187,7 +237,11 @@ export const BarberPortal: React.FC = () => {
     },
     appointments: {
       title: 'My Appointments',
-      sub: 'Approve, reject, or complete bookings assigned to you only.',
+      sub: 'Approve, reject, cancel, or complete bookings assigned to you only.',
+    },
+    notifications: {
+      title: 'Notifications',
+      sub: 'Live alerts for new bookings, cancellations, and reschedules.',
     },
     history: {
       title: 'Booking History',
@@ -272,6 +326,14 @@ export const BarberPortal: React.FC = () => {
                   <p className="truncate text-[11px] text-white/70">
                     {currentBarber.gender} · {currentBarber.phone}
                   </p>
+                  <div className="mt-1">
+                    <StarRatingBadge
+                      rating={myRatingStats.average}
+                      count={myRatingStats.count}
+                      size="xs"
+                      light
+                    />
+                  </div>
                 </div>
               </div>
               <div className="mt-4 space-y-1 border-t border-white/15 pt-3 text-xs text-white/75">
@@ -347,8 +409,55 @@ export const BarberPortal: React.FC = () => {
               )}
             </div>
           </div>
+
+          {/* Real Customer Reviews */}
+          <div className="border border-black/10 bg-white p-6">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-black/10 pb-3">
+              <h2 className="font-display text-xl font-semibold text-[#0D0D0F]">
+                Customer Reviews ({myRatingStats.count})
+              </h2>
+              <StarRatingBadge
+                rating={myRatingStats.average}
+                count={myRatingStats.count}
+                size="sm"
+              />
+            </div>
+            {myReviews.length === 0 ? (
+              <p className="py-8 text-center text-sm text-black/55">
+                No customer reviews yet. Customers can rate you after a booking is marked completed.
+              </p>
+            ) : (
+              <div className="divide-y divide-black/10">
+                {myReviews.slice(0, 6).map((rev) => (
+                  <div key={rev.id} className="py-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-semibold text-[#0D0D0F]">
+                          {rev.customerName}
+                        </span>
+                        <span className="text-xs text-black/50">· {rev.serviceName}</span>
+                      </div>
+                      <span className="font-mono text-xs font-semibold text-[#061C5C] tabular-nums">
+                        {rev.rating}.0 ★ — {RATING_LABELS[rev.rating] || ''}
+                      </span>
+                    </div>
+                    {rev.comment && (
+                      <p className="mt-1.5 text-sm text-black/75 leading-relaxed">
+                        {rev.comment}
+                      </p>
+                    )}
+                    <p className="mt-1 font-mono text-[11px] text-black/45 tabular-nums">
+                      {new Date(rev.createdAt).toLocaleDateString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
+
+      {activeTab === 'my-services' && <BarberServicesManager barber={currentBarber} />}
 
       {/* Full Editable Profile */}
       {activeTab === 'profile' && (
@@ -693,12 +802,20 @@ export const BarberPortal: React.FC = () => {
                           </>
                         )}
                         {appt.status === 'approved' && (
-                          <button
-                            onClick={() => updateAppointmentStatus(appt.id, 'completed')}
-                            className="bg-[#F5C518] px-3 py-1.5 text-xs font-bold text-[#061C5C]"
-                          >
-                            Complete
-                          </button>
+                          <>
+                            <button
+                              onClick={() => updateAppointmentStatus(appt.id, 'completed')}
+                              className="bg-[#F5C518] px-3 py-1.5 text-xs font-bold text-[#061C5C]"
+                            >
+                              Complete
+                            </button>
+                            <button
+                              onClick={() => updateAppointmentStatus(appt.id, 'cancelled')}
+                              className="border border-black/20 px-3 py-1.5 text-xs font-semibold text-[#991B1B]"
+                            >
+                              Cancel
+                            </button>
+                          </>
                         )}
                       </div>
                     </td>
@@ -708,6 +825,14 @@ export const BarberPortal: React.FC = () => {
             </table>
           </div>
         </div>
+      )}
+
+      {activeTab === 'notifications' && (
+        <NotificationCenter
+          title="My Notifications"
+          subtitle="Booking requests, cancellations, and reschedule alerts."
+          items={myNotifications}
+        />
       )}
 
       {activeTab === 'history' && (

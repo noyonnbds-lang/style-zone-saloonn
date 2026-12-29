@@ -112,37 +112,88 @@ export interface ComputedSlot {
   label: string; // "09:00 AM"
 }
 
+export interface SlotWithStatus extends ComputedSlot {
+  status: 'available' | 'booked';
+}
+
+export function makeSlotDocId(barberId: string, date: string, timeHHMM: string): string {
+  return `${barberId}_${date}_${timeHHMM.replace(':', '-')}`;
+}
+
+/**
+ * Computes all 15-minute lock bucket document IDs covering [startHHMM, startHHMM + durationMinutes).
+ * Always includes the exact startHHMM slot document first so primary slotId checks work cleanly.
+ */
+export function computeSlotBucketIds(
+  barberId: string,
+  dateISO: string,
+  startHHMM: string,
+  durationMinutes: number
+): string[] {
+  const startMin = timeToMinutes(startHHMM);
+  const dur = Math.min(240, Math.max(15, Math.round(durationMinutes || 30)));
+  const endMin = startMin + dur;
+  const ids: string[] = [];
+  const primary = makeSlotDocId(barberId, dateISO, startHHMM);
+  ids.push(primary);
+
+  // Align bucket traversal to 15-minute ticks covering the full duration
+  const firstTick = Math.floor(startMin / 15) * 15;
+  for (let t = firstTick; t < endMin; t += 15) {
+    const id = makeSlotDocId(barberId, dateISO, minutesToTime(t));
+    if (!ids.includes(id)) {
+      ids.push(id);
+      if (ids.length >= 16) break;
+    }
+  }
+  return ids;
+}
+
+export interface BookedSlotRange {
+  barberId: string;
+  date: string;
+  timeSlot: string;
+  endTime?: string;
+  durationMinutes?: number;
+  appointmentId?: string;
+}
+
 export function isSlotBooked(
   barberId: string,
   dateISO: string,
   startHHMM: string,
   endHHMM: string,
-  appointments: Appointment[]
+  appointments: BookedSlotRange[],
+  excludeAppointmentId?: string
 ): boolean {
   const slotStart = timeToMinutes(startHHMM);
   const slotEnd = timeToMinutes(endHHMM);
-  return appointments.some((appt) => {
-    if (appt.barberId !== barberId) return false;
-    if (appt.date !== dateISO) return false;
-    if (appt.status === 'cancelled' || appt.status === 'rejected') return false;
-    const apptStart = timeToMinutes(appt.timeSlot);
-    const apptEnd = timeToMinutes(appt.endTime || minutesToTime(apptStart + 45));
+  return appointments.some((item) => {
+    if (item.barberId !== barberId) return false;
+    if (item.date !== dateISO) return false;
+    if (excludeAppointmentId && item.appointmentId === excludeAppointmentId) return false;
+    const status = (item as { status?: string }).status;
+    if (status === 'cancelled' || status === 'rejected') return false;
+    const apptStart = timeToMinutes(item.timeSlot);
+    const apptEnd = item.endTime
+      ? timeToMinutes(item.endTime)
+      : apptStart + Math.max(15, Number(item.durationMinutes || 45));
     return slotStart < apptEnd && slotEnd > apptStart;
   });
 }
 
 /**
- * Generates strictly available time slots for a barber on a given date,
- * honoring enabled days, multiple periods, break times, past-time cutoff,
- * and existing non-cancelled/non-rejected appointments.
+ * Generates ALL schedule slots (available + booked) so customers clearly see
+ * which time slots are already taken (disabled as "Booked") while open slots
+ * remain selectable.
  */
-export function getAvailableSlots(
+export function getSlotsWithAvailability(
   schedule: BarberSchedule | undefined,
   dateISO: string,
-  appointments: Appointment[],
+  bookedRanges: BookedSlotRange[],
   overrideDurationMinutes?: number,
-  options?: { ignorePastCutoff?: boolean; ignoreBooked?: boolean }
-): ComputedSlot[] {
+  options?: { ignorePastCutoff?: boolean; excludeAppointmentId?: string }
+): SlotWithStatus[] {
   if (!schedule || !dateISO) return [];
   const dayKey = getDayKeyFromISO(dateISO);
   const daySchedule = schedule.days[dayKey];
@@ -157,7 +208,7 @@ export function getAvailableSlots(
   const now = new Date();
   const currentMinutesNow = now.getHours() * 60 + now.getMinutes() + 15;
 
-  const slots: ComputedSlot[] = [];
+  const slots: SlotWithStatus[] = [];
   const seen = new Set<string>();
 
   const sortedPeriods = [...daySchedule.periods]
@@ -174,12 +225,10 @@ export function getAvailableSlots(
 
       if (seen.has(start)) continue;
 
-      // Cutoff past times if booking for today
       if (!options?.ignorePastCutoff && dateISO === todayISO && cursor < currentMinutesNow) {
         continue;
       }
 
-      // Check break overlap
       const hitsBreak = daySchedule.breaks.some((b) => {
         if (!b.start || !b.end) return false;
         const bStart = timeToMinutes(b.start);
@@ -189,24 +238,61 @@ export function getAvailableSlots(
       });
       if (hitsBreak) continue;
 
-      // Check already-booked appointment overlap
-      if (
-        !options?.ignoreBooked &&
-        isSlotBooked(schedule.barberId, dateISO, start, end, appointments)
-      ) {
-        continue;
-      }
+      const booked = isSlotBooked(
+        schedule.barberId,
+        dateISO,
+        start,
+        end,
+        bookedRanges,
+        options?.excludeAppointmentId
+      );
 
       seen.add(start);
       slots.push({
         start,
         end,
         label: formatTime12Hour(start),
+        status: booked ? 'booked' : 'available',
       });
     }
   }
 
   return slots.sort((a, b) => timeToMinutes(a.start) - timeToMinutes(b.start));
+}
+
+/**
+ * Generates strictly available time slots for a barber on a given date,
+ * honoring enabled days, multiple periods, break times, past-time cutoff,
+ * and existing non-cancelled/non-rejected appointments.
+ */
+export function getAvailableSlots(
+  schedule: BarberSchedule | undefined,
+  dateISO: string,
+  appointments: Appointment[],
+  overrideDurationMinutes?: number,
+  options?: { ignorePastCutoff?: boolean; ignoreBooked?: boolean }
+): ComputedSlot[] {
+  const all = getSlotsWithAvailability(
+    schedule,
+    dateISO,
+    appointments.map((a) => ({
+      barberId: a.barberId,
+      date: a.date,
+      timeSlot: a.timeSlot,
+      endTime: a.endTime,
+      durationMinutes: a.serviceDuration,
+      appointmentId: a.id,
+      status: a.status,
+    })),
+    overrideDurationMinutes,
+    { ignorePastCutoff: options?.ignorePastCutoff }
+  );
+  if (options?.ignoreBooked) {
+    return all.map(({ start, end, label }) => ({ start, end, label }));
+  }
+  return all
+    .filter((s) => s.status === 'available')
+    .map(({ start, end, label }) => ({ start, end, label }));
 }
 
 export function generateBookingId(): string {

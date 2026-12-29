@@ -133,6 +133,8 @@ export interface BarberSchedule {
 
 export interface SalonService {
   id: string;
+  barberId?: string;
+  barberName?: string;
   name: string;
   description: string;
   price: number; // QAR
@@ -144,9 +146,27 @@ export interface SalonService {
   updatedAt: string;
 }
 
+export interface BarberReview {
+  id: string; // matches appointmentId to enforce 1 review per completed booking
+  appointmentId: string;
+  barberId: string;
+  customerId: string;
+  customerName: string;
+  serviceName: string;
+  rating: number; // 1 to 5
+  comment: string;
+  createdAt: string;
+}
+
+export interface RatingStats {
+  average: number;
+  count: number;
+}
+
 export interface Appointment {
   id: string; // e.g. SZ-849201
   slotId?: string;
+  slotIds?: string[];
   customerId: string;
   customerName: string;
   customerEmail: string;
@@ -169,11 +189,17 @@ export interface Appointment {
 
 export interface AppNotification {
   id: string;
-  recipientId: string; // userId or 'admin'
+  recipientId: string; // userId or 'admin-owner'
   recipientRole: UserRole;
   title: string;
   message: string;
   appointmentId?: string;
+  customerName?: string;
+  barberName?: string;
+  serviceName?: string;
+  date?: string;
+  timeSlot?: string;
+  status?: string;
   isRead: boolean;
   createdAt: string;
 }
@@ -196,6 +222,8 @@ export interface BookingSlot {
   appointmentId: string;
   date: string;
   timeSlot: string;
+  endTime?: string;
+  durationMinutes?: number;
   active: boolean;
 }
 

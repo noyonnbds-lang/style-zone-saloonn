@@ -8,11 +8,12 @@ import {
   Clock,
   MapPin,
   Phone,
-  Mail,
   ArrowRight,
   ChevronDown,
   Shield,
   Calendar,
+  ExternalLink,
+  Star,
 } from 'lucide-react';
 import { HERO_IMAGE } from '../../data/seedData';
 import { useSalon } from '../../context/SalonContext';
@@ -22,15 +23,21 @@ import {
   formatHoursSummary,
   formatTime12Hour,
 } from '../../utils/schedule';
-import { buildServiceCatalog, getBarberServices } from '../../utils/barberServices';
+import {
+  buildServiceCatalog,
+  getBarberServices,
+  RATING_LABELS,
+} from '../../utils/barberServices';
 import { BrandLogo } from '../shared/BrandLogo';
 import { MediaFallback } from '../shared/MediaFallback';
+import { StarRatingBadge } from '../shared/StarRating';
 
 export const HomePage: React.FC = () => {
   const {
     barbers,
     schedules,
     services,
+    reviews,
     currentUser,
     setRoute,
     openAuthModal,
@@ -414,12 +421,19 @@ export const HomePage: React.FC = () => {
                     </span>
                   </div>
 
-                  {/* Strict Public Metadata: Gender · Phone */}
+                  {/* Strict Public Metadata: Gender · Phone + Real Star Rating */}
                   <p className="mt-1.5 text-xs text-black/70">
                     <span>Gender: <strong className="text-[#0D0D0F]">{barber.gender}</strong></span>
                     <span className="mx-2" aria-hidden="true">·</span>
                     <span className="font-mono tabular-nums">{barber.phone}</span>
                   </p>
+                  <div className="mt-2">
+                    <StarRatingBadge
+                      rating={barber.rating}
+                      count={barber.reviewCount}
+                      size="sm"
+                    />
+                  </div>
 
                   {/* Work Portfolio Strip */}
                   {barber.portfolioImages?.length > 0 && (
@@ -629,18 +643,62 @@ export const HomePage: React.FC = () => {
             <h2 className="mt-2 font-display text-3xl font-semibold text-[#0D0D0F]">
               STYLE ZONE SALOON · ستيل زون صالون
             </h2>
-            <div className="mt-6 space-y-4 text-sm">
+            <div className="mt-6 space-y-5 text-sm">
               <div className="flex items-start gap-3">
-                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#061C5C]" />
-                <p className="text-black/70">Doha, Qatar</p>
+                <User className="mt-0.5 h-4 w-4 shrink-0 text-[#061C5C]" />
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-black/45">
+                    Contact Person
+                  </p>
+                  <p className="mt-0.5 font-semibold text-[#0D0D0F]">
+                    Ubaidul Haque Shafiqul Islam
+                  </p>
+                </div>
               </div>
+
               <div className="flex items-start gap-3">
                 <Phone className="mt-0.5 h-4 w-4 shrink-0 text-[#061C5C]" />
-                <p className="font-mono text-black/70 tabular-nums">+974 5000 0100</p>
+                <div className="space-y-2">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-black/45">
+                      Phone Number
+                    </p>
+                    <p className="mt-0.5 font-mono text-base font-semibold text-[#0D0D0F] tabular-nums">
+                      +974 5008 7523
+                    </p>
+                  </div>
+                  <a
+                    href="tel:+97450087523"
+                    className="inline-flex items-center gap-2 bg-[#061C5C] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#F5C518] hover:text-[#061C5C]"
+                  >
+                    <Phone className="h-3.5 w-3.5" />
+                    <span>Call +974 5008 7523</span>
+                  </a>
+                </div>
               </div>
+
               <div className="flex items-start gap-3">
-                <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[#061C5C]" />
-                <p className="text-black/70">noyon.nbds@gmail.com</p>
+                <MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#061C5C]" />
+                <div className="space-y-2">
+                  <div>
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-black/45">
+                      Location
+                    </p>
+                    <p className="mt-0.5 font-semibold text-[#0D0D0F]">
+                      Umm Salal Muhammed, Qatar
+                    </p>
+                  </div>
+                  <a
+                    href="https://www.google.com/maps/search/?api=1&query=Umm+Salal+Muhammed,+Qatar"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 border border-[#061C5C]/25 bg-[#F7F7F5] px-3.5 py-2 text-xs font-semibold text-[#061C5C] transition-colors hover:border-[#061C5C] hover:bg-white"
+                  >
+                    <MapPin className="h-3.5 w-3.5" />
+                    <span>Open in Google Maps</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                </div>
               </div>
             </div>
           </div>
@@ -765,6 +823,48 @@ export const HomePage: React.FC = () => {
                 Gender: <strong>{selectedBarber.gender}</strong> · Phone:{' '}
                 <span className="font-mono tabular-nums">{selectedBarber.phone}</span>
               </p>
+              <div className="mt-2">
+                <StarRatingBadge
+                  rating={selectedBarber.rating}
+                  count={selectedBarber.reviewCount}
+                  size="md"
+                />
+              </div>
+
+              {(() => {
+                const offered = getBarberServices(selectedBarber, services);
+                if (offered.length === 0) return null;
+                return (
+                  <div className="mt-5">
+                    <p className="mb-2 text-xs font-semibold text-[#0D0D0F]">
+                      Services &amp; Prices (QAR)
+                    </p>
+                    <div className="divide-y divide-black/10 border border-black/10">
+                      {offered.map((svc) => (
+                        <div
+                          key={svc.id}
+                          className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="font-semibold text-[#0D0D0F]">{svc.name}</p>
+                            {svc.description && (
+                              <p className="text-[11px] text-black/55 line-clamp-1">
+                                {svc.description}
+                              </p>
+                            )}
+                          </div>
+                          <div className="shrink-0 text-right font-mono tabular-nums">
+                            <span className="font-semibold text-[#061C5C]">{svc.price} QAR</span>
+                            <span className="ml-1.5 text-[11px] text-black/45">
+                              {svc.durationMinutes}m
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
 
               {selectedBarber.portfolioImages?.length > 0 && (
                 <div className="mt-5">
@@ -783,6 +883,51 @@ export const HomePage: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {(() => {
+                const barberReviews = reviews.filter(
+                  (r) => r.barberId === selectedBarber.id
+                );
+                return (
+                  <div className="mt-6">
+                    <p className="mb-2 text-xs font-semibold text-[#0D0D0F]">
+                      Customer Reviews ({barberReviews.length})
+                    </p>
+                    {barberReviews.length === 0 ? (
+                      <div className="border border-dashed border-black/15 bg-[#F7F7F5] px-4 py-4 text-xs text-black/55">
+                        No reviews yet. Customers can leave verified reviews after completed bookings.
+                      </div>
+                    ) : (
+                      <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                        {barberReviews.map((rev) => (
+                          <div
+                            key={rev.id}
+                            className="border border-black/10 bg-[#F7F7F5] p-3 text-xs"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="font-semibold text-[#0D0D0F]">
+                                {rev.customerName}
+                              </span>
+                              <span className="inline-flex items-center gap-1 font-mono text-[11px] font-semibold text-[#061C5C]">
+                                <Star className="h-3 w-3 fill-[#F5C518] text-[#F5C518]" />
+                                {rev.rating}.0 · {RATING_LABELS[rev.rating] || ''}
+                              </span>
+                            </div>
+                            <p className="mt-0.5 text-[11px] text-black/50">
+                              {rev.serviceName} · {new Date(rev.createdAt).toLocaleDateString()}
+                            </p>
+                            {rev.comment && (
+                              <p className="mt-1.5 text-black/80 leading-relaxed">
+                                {rev.comment}
+                              </p>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <p className="mt-6 mb-2 text-xs font-semibold text-[#0D0D0F]">
                 Available Days &amp; Hours

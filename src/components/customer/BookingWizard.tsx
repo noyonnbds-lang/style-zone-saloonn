@@ -11,17 +11,19 @@ import { useSalon } from '../../context/SalonContext';
 import { Appointment, DAY_LABELS } from '../../types/salon';
 import {
   addDaysISO,
+  BookedSlotRange,
   formatAvailableDaysSummary,
   formatDateDisplay,
   formatHoursSummary,
   formatTime12Hour,
-  getAvailableSlots,
   getDayKeyFromISO,
+  getSlotsWithAvailability,
   getTodayISO,
 } from '../../utils/schedule';
 import { getBarberServices } from '../../utils/barberServices';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
+import { StarRatingBadge } from '../shared/StarRating';
 
 interface BookingWizardProps {
   initialBarberId?: string | null;
@@ -60,29 +62,18 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
     [barbers]
   );
 
-  // Convert PII-free live booking_slots into slot-check records for getAvailableSlots
-  const liveSlotLocks = useMemo<Appointment[]>(
+  // Convert PII-free live booking_slots into overlap-aware ranges
+  const liveSlotLocks = useMemo<BookedSlotRange[]>(
     () =>
       bookedSlots
         .filter((s) => s.active)
         .map((s) => ({
-          id: s.appointmentId,
-          customerId: s.ownerId,
-          customerName: '',
-          customerEmail: '',
-          customerPhone: '',
           barberId: s.barberId,
-          barberName: '',
-          serviceId: '',
-          serviceName: '',
-          servicePrice: 0,
-          serviceDuration: 30,
           date: s.date,
           timeSlot: s.timeSlot,
-          endTime: s.timeSlot,
-          status: 'approved',
-          createdAt: '',
-          updatedAt: '',
+          endTime: s.endTime,
+          durationMinutes: s.durationMinutes || 15,
+          appointmentId: s.appointmentId,
         })),
     [bookedSlots]
   );
@@ -147,12 +138,22 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
   const selectedService = barberServices.find((s) => s.id === selectedServiceId);
   const barberSchedule = selectedBarberId ? schedules[selectedBarberId] : undefined;
 
-  const availableSlots = useMemo(() => {
+  const slotList = useMemo(() => {
     if (!barberSchedule || !selectedDate) return [];
-    return getAvailableSlots(barberSchedule, selectedDate, liveSlotLocks);
-  }, [barberSchedule, selectedDate, liveSlotLocks]);
+    return getSlotsWithAvailability(
+      barberSchedule,
+      selectedDate,
+      liveSlotLocks,
+      selectedService?.durationMinutes
+    );
+  }, [barberSchedule, selectedDate, liveSlotLocks, selectedService?.durationMinutes]);
 
-  // Clear stale slot selection if schedule or date changes
+  const availableSlots = useMemo(
+    () => slotList.filter((s) => s.status === 'available'),
+    [slotList]
+  );
+
+  // Clear stale slot selection if schedule, duration, or date changes or slot gets booked
   useEffect(() => {
     if (selectedTimeSlot && !availableSlots.some((s) => s.start === selectedTimeSlot)) {
       setSelectedTimeSlot('');
@@ -169,13 +170,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
       const dayKey = getDayKeyFromISO(iso);
       const daySched = barberSchedule?.days[dayKey];
       const count = barberSchedule
-        ? getAvailableSlots(barberSchedule, iso, liveSlotLocks).length
+        ? getSlotsWithAvailability(
+            barberSchedule,
+            iso,
+            liveSlotLocks,
+            selectedService?.durationMinutes
+          ).filter((s) => s.status === 'available').length
         : 0;
       const [, m, d] = iso.split('-');
-      const weekdayShort = new Date(Number(iso.slice(0, 4)), Number(m) - 1, Number(d)).toLocaleDateString(
-        'en-US',
-        { weekday: 'short' }
-      );
+      const weekdayShort = new Date(
+        Number(iso.slice(0, 4)),
+        Number(m) - 1,
+        Number(d)
+      ).toLocaleDateString('en-US', { weekday: 'short' });
       return {
         iso,
         weekdayShort,
@@ -184,7 +191,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
         slotCount: count,
       };
     });
-  }, [barberSchedule, liveSlotLocks]);
+  }, [barberSchedule, liveSlotLocks, selectedService?.durationMinutes]);
 
   const handleConfirmBooking = async () => {
     if (submitting) return;
@@ -379,8 +386,15 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                               {barber.gender} · <span className="font-mono">{barber.phone}</span>
                             </p>
                             <p className="mt-0.5 font-mono text-[11px] font-semibold text-[#061C5C] tabular-nums">
-                              Rate: {barber.rateQar} QAR
+                              Base rate: {barber.rateQar} QAR
                             </p>
+                            <div className="mt-1">
+                              <StarRatingBadge
+                                rating={barber.rating}
+                                count={barber.reviewCount}
+                                size="xs"
+                              />
+                            </div>
                           </div>
                         </div>
                         <div className="mt-3 border-t border-black/10 pt-2.5 text-xs text-black/60">
@@ -542,7 +556,7 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
             </div>
           )}
 
-          {/* Step 3: Available Time Slots */}
+          {/* Step 3: Available & Booked Time Slots */}
           {step === 3 && (
             <div className="space-y-6">
               <div>
@@ -550,19 +564,19 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   Step 3: Choose an Available Time
                 </h2>
                 <p className="mt-1 text-sm text-black/60">
-                  Showing open {barberSchedule?.slotDurationMinutes || 45}-minute slots for{' '}
-                  {selectedBarber?.fullName} on {formatDateDisplay(selectedDate)}. Break times and already-booked slots are automatically excluded.
+                  Showing {selectedService?.durationMinutes || barberSchedule?.slotDurationMinutes || 45}-minute slots for{' '}
+                  {selectedBarber?.fullName} on {formatDateDisplay(selectedDate)}. Already-booked slots are marked <strong>Booked</strong> and locked to prevent double bookings.
                 </p>
               </div>
 
-              {availableSlots.length === 0 ? (
+              {slotList.length === 0 ? (
                 <div className="border border-black/10 bg-[#F7F7F5] p-8 text-center">
                   <Clock className="mx-auto h-7 w-7 text-black/35" />
                   <p className="mt-3 text-sm font-semibold text-[#0D0D0F]">
-                    No available time slots on this date
+                    No time slots available on this date
                   </p>
                   <p className="mt-1 text-xs text-black/60">
-                    The barber may be marked UNAVAILABLE, on break, or fully booked. Try another day.
+                    The barber may be marked UNAVAILABLE, on break, or past today&apos;s hours. Try another day.
                   </p>
                   <button
                     onClick={() => setStep(2)}
@@ -572,25 +586,51 @@ export const BookingWizard: React.FC<BookingWizardProps> = ({
                   </button>
                 </div>
               ) : (
-                <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
-                  {availableSlots.map((slot) => {
-                    const active = selectedTimeSlot === slot.start;
-                    return (
-                      <button
-                        key={slot.start}
-                        type="button"
-                        onClick={() => setSelectedTimeSlot(slot.start)}
-                        className={`border px-3 py-3 text-center font-mono text-sm font-medium tabular-nums transition-colors ${
-                          active
-                            ? 'border-[#0D0D0F] bg-[#0D0D0F] text-[#D4B06A]'
-                            : 'border-black/15 bg-white text-[#0D0D0F] hover:border-[#B8924A] hover:bg-[#F8F4EB]'
-                        }`}
-                      >
-                        {slot.label}
-                      </button>
-                    );
-                  })}
-                </div>
+                <>
+                  <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4">
+                    {slotList.map((slot) => {
+                      const isBooked = slot.status === 'booked';
+                      const active = !isBooked && selectedTimeSlot === slot.start;
+                      return (
+                        <button
+                          key={slot.start}
+                          type="button"
+                          disabled={isBooked}
+                          onClick={() => {
+                            if (!isBooked) setSelectedTimeSlot(slot.start);
+                          }}
+                          className={`border px-3 py-3 text-center transition-colors ${
+                            isBooked
+                              ? 'cursor-not-allowed border-black/10 bg-[#F3F3EF] text-black/40 line-through'
+                              : active
+                              ? 'border-[#061C5C] bg-[#061C5C] text-[#F5C518]'
+                              : 'border-black/15 bg-white text-[#0D0D0F] hover:border-[#B8924A] hover:bg-[#F8F4EB]'
+                          }`}
+                        >
+                          <span className="block font-mono text-sm font-medium tabular-nums">
+                            {slot.label}
+                          </span>
+                          <span
+                            className={`mt-0.5 block text-[10px] font-semibold uppercase tracking-wide no-underline ${
+                              isBooked
+                                ? 'text-[#991B1B]'
+                                : active
+                                ? 'text-white/85'
+                                : 'text-[#15803D]'
+                            }`}
+                          >
+                            {isBooked ? 'Booked' : 'Open'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {availableSlots.length === 0 && (
+                    <div className="border border-[#991B1B]/25 bg-[#FEF2F2] px-4 py-3 text-xs text-[#991B1B]">
+                      All slots on this date are already booked. Please choose another date.
+                    </div>
+                  )}
+                </>
               )}
             </div>
           )}

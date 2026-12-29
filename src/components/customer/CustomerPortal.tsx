@@ -8,20 +8,33 @@ import {
   History,
   UserCircle,
   Upload,
+  Bell,
+  Star,
+  X,
 } from 'lucide-react';
 import { useSalon } from '../../context/SalonContext';
-import { Gender } from '../../types/salon';
+import { Appointment, BarberProfile, Gender } from '../../types/salon';
 import { compressImageFile } from '../../utils/image';
 import { DashboardShell, NavItem } from '../shared/DashboardShell';
 import { MediaFallback } from '../shared/MediaFallback';
 import { StatusLabel } from '../shared/StatusLabel';
+import { NotificationCenter } from '../shared/NotificationCenter';
+import { StarRatingBadge, StarRatingInput } from '../shared/StarRating';
 import { BookingWizard } from './BookingWizard';
-import { buildServiceCatalog, getBarberServices } from '../../utils/barberServices';
 import {
+  buildServiceCatalog,
+  getBarberServices,
+  RATING_LABELS,
+} from '../../utils/barberServices';
+import {
+  addDaysISO,
+  BookedSlotRange,
   formatAvailableDaysSummary,
   formatDateDisplay,
   formatHoursSummary,
   formatTime12Hour,
+  getSlotsWithAvailability,
+  getTodayISO,
 } from '../../utils/schedule';
 
 type CustomerTab =
@@ -31,6 +44,7 @@ type CustomerTab =
   | 'book'
   | 'appointments'
   | 'history'
+  | 'notifications'
   | 'profile';
 
 export const CustomerPortal: React.FC = () => {
@@ -40,8 +54,13 @@ export const CustomerPortal: React.FC = () => {
     barbers,
     schedules,
     services,
+    reviews,
+    bookedSlots,
+    notifications,
     appointments,
     updateAppointmentStatus,
+    rescheduleAppointment,
+    submitReview,
     updateCustomerProfile,
     preselectedBarberId,
     preselectedServiceId,
@@ -54,6 +73,19 @@ export const CustomerPortal: React.FC = () => {
   );
   const [searchQuery, setSearchQuery] = useState('');
   const [genderFilter, setGenderFilter] = useState<'All' | 'Male' | 'Female'>('All');
+  const [reviewsBarber, setReviewsBarber] = useState<BarberProfile | null>(null);
+
+  // Rate & Review Modal state (completed bookings only)
+  const [reviewAppt, setReviewAppt] = useState<Appointment | null>(null);
+  const [reviewRating, setReviewRating] = useState(5);
+  const [reviewComment, setReviewComment] = useState('');
+  const [submittingReview, setSubmittingReview] = useState(false);
+
+  // Reschedule Modal state
+  const [rescheduleAppt, setRescheduleAppt] = useState<Appointment | null>(null);
+  const [rescheduleDate, setRescheduleDate] = useState(addDaysISO(getTodayISO(), 1));
+  const [rescheduleTime, setRescheduleTime] = useState('');
+  const [rescheduleBusy, setRescheduleBusy] = useState(false);
 
   // Profile state
   const [fullName, setFullName] = useState(
@@ -129,6 +161,41 @@ export const CustomerPortal: React.FC = () => {
     });
   }, [approvedBarbers, services, searchQuery, genderFilter]);
 
+  const myUnreadNotifications = useMemo(
+    () =>
+      notifications.filter(
+        (n) => currentUser && n.recipientId === currentUser.id && !n.isRead
+      ).length,
+    [notifications, currentUser]
+  );
+
+  const liveSlotLocks = useMemo<BookedSlotRange[]>(
+    () =>
+      bookedSlots
+        .filter((s) => s.active)
+        .map((s) => ({
+          barberId: s.barberId,
+          date: s.date,
+          timeSlot: s.timeSlot,
+          endTime: s.endTime,
+          durationMinutes: s.durationMinutes || 15,
+          appointmentId: s.appointmentId,
+        })),
+    [bookedSlots]
+  );
+
+  const rescheduleSlots = useMemo(() => {
+    if (!rescheduleAppt || !rescheduleDate) return [];
+    const sched = schedules[rescheduleAppt.barberId];
+    return getSlotsWithAvailability(
+      sched,
+      rescheduleDate,
+      liveSlotLocks,
+      rescheduleAppt.serviceDuration,
+      { excludeAppointmentId: rescheduleAppt.id }
+    );
+  }, [rescheduleAppt, rescheduleDate, schedules, liveSlotLocks]);
+
   const navItems: NavItem[] = [
     { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { id: 'find-barber', label: 'Find a Barber', icon: Search },
@@ -141,6 +208,12 @@ export const CustomerPortal: React.FC = () => {
       badgeCount: upcomingAppointments.length,
     },
     { id: 'history', label: 'Booking History', icon: History },
+    {
+      id: 'notifications',
+      label: 'Notifications',
+      icon: Bell,
+      badgeCount: myUnreadNotifications,
+    },
     { id: 'profile', label: 'My Profile', icon: UserCircle },
   ];
 
@@ -184,7 +257,11 @@ export const CustomerPortal: React.FC = () => {
     },
     history: {
       title: 'Booking History',
-      sub: 'Completed, cancelled, and rejected appointments.',
+      sub: 'Completed, cancelled, and rejected appointments. Rate completed visits.',
+    },
+    notifications: {
+      title: 'Notifications',
+      sub: 'Booking confirmations, approvals, cancellations, and reschedule alerts.',
     },
     profile: {
       title: 'My Profile',
@@ -395,6 +472,20 @@ export const CustomerPortal: React.FC = () => {
                         Gender: <strong>{barber.gender}</strong> · Phone:{' '}
                         <span className="font-mono tabular-nums">{barber.phone}</span>
                       </p>
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <StarRatingBadge
+                          rating={barber.rating}
+                          count={barber.reviewCount}
+                          size="xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => setReviewsBarber(barber)}
+                          className="text-[11px] font-semibold text-[#061C5C] hover:underline cursor-pointer"
+                        >
+                          Reviews ({barber.reviewCount})
+                        </button>
+                      </div>
 
                       {barber.portfolioImages?.length > 0 && (
                         <div className="mt-3 flex gap-2">
@@ -599,12 +690,26 @@ export const CustomerPortal: React.FC = () => {
                         <StatusLabel status={appt.status} />
                       </td>
                       <td className="px-5 py-4 text-right">
-                        <button
-                          onClick={() => updateAppointmentStatus(appt.id, 'cancelled')}
-                          className="border border-black/20 px-3 py-1.5 text-xs font-medium text-[#991B1B] hover:border-[#991B1B]"
-                        >
-                          Cancel
-                        </button>
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRescheduleAppt(appt);
+                              setRescheduleDate(appt.date);
+                              setRescheduleTime('');
+                            }}
+                            className="border border-[#061C5C]/30 px-3 py-1.5 text-xs font-medium text-[#061C5C] hover:border-[#061C5C]"
+                          >
+                            Reschedule
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateAppointmentStatus(appt.id, 'cancelled')}
+                            className="border border-black/20 px-3 py-1.5 text-xs font-medium text-[#991B1B] hover:border-[#991B1B]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -622,7 +727,7 @@ export const CustomerPortal: React.FC = () => {
               No past appointments yet.
             </p>
           ) : (
-            <table className="w-full min-w-[640px] text-left text-sm">
+            <table className="w-full min-w-[740px] text-left text-sm">
               <thead className="border-b border-black/10 bg-[#F7F7F5] text-xs font-semibold text-black/65">
                 <tr>
                   <th className="px-5 py-3">Booking ID</th>
@@ -630,28 +735,67 @@ export const CustomerPortal: React.FC = () => {
                   <th className="px-5 py-3">Service</th>
                   <th className="px-5 py-3">Date &amp; Time</th>
                   <th className="px-5 py-3">Status</th>
+                  <th className="px-5 py-3 text-right">Review</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-black/10">
-                {historyAppointments.map((appt) => (
-                  <tr key={appt.id}>
-                    <td className="px-5 py-4 font-mono text-xs tabular-nums">{appt.id}</td>
-                    <td className="px-5 py-4 font-medium">{appt.barberName}</td>
-                    <td className="px-5 py-4">
-                      {appt.serviceName} ({appt.servicePrice} QAR)
-                    </td>
-                    <td className="px-5 py-4 font-mono text-xs tabular-nums">
-                      {formatDateDisplay(appt.date)} · {formatTime12Hour(appt.timeSlot)}
-                    </td>
-                    <td className="px-5 py-4">
-                      <StatusLabel status={appt.status} />
-                    </td>
-                  </tr>
-                ))}
+                {historyAppointments.map((appt) => {
+                  const existingReview = reviews.find(
+                    (r) => r.appointmentId === appt.id
+                  );
+                  return (
+                    <tr key={appt.id}>
+                      <td className="px-5 py-4 font-mono text-xs tabular-nums">{appt.id}</td>
+                      <td className="px-5 py-4 font-medium">{appt.barberName}</td>
+                      <td className="px-5 py-4">
+                        {appt.serviceName} ({appt.servicePrice} QAR)
+                      </td>
+                      <td className="px-5 py-4 font-mono text-xs tabular-nums">
+                        {formatDateDisplay(appt.date)} · {formatTime12Hour(appt.timeSlot)}
+                      </td>
+                      <td className="px-5 py-4">
+                        <StatusLabel status={appt.status} />
+                      </td>
+                      <td className="px-5 py-4 text-right">
+                        {appt.status === 'completed' ? (
+                          existingReview ? (
+                            <span className="inline-flex items-center gap-1 font-mono text-xs font-semibold text-[#061C5C]">
+                              <Star className="h-3.5 w-3.5 fill-[#F5C518] text-[#F5C518]" />
+                              {existingReview.rating}.0 Rated
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReviewAppt(appt);
+                                setReviewRating(5);
+                                setReviewComment('');
+                              }}
+                              className="inline-flex items-center gap-1 bg-[#F5C518] px-3 py-1.5 text-xs font-bold text-[#061C5C] hover:bg-[#061C5C] hover:text-white cursor-pointer"
+                            >
+                              <Star className="h-3.5 w-3.5" />
+                              Rate &amp; Review
+                            </button>
+                          )
+                        ) : (
+                          <span className="text-xs text-black/35">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
         </div>
+      )}
+
+      {activeTab === 'notifications' && (
+        <NotificationCenter
+          title="My Notifications"
+          subtitle="Live booking confirmations, barber approvals, cancellations, and reschedule updates."
+          items={notifications.filter((n) => n.recipientId === currentUser.id)}
+        />
       )}
 
       {activeTab === 'profile' && (
@@ -728,6 +872,231 @@ export const CustomerPortal: React.FC = () => {
             {savingProfile ? 'Saving...' : 'Save Profile'}
           </button>
         </form>
+      )}
+
+      {/* Barber Reviews Modal */}
+      {reviewsBarber && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto border border-black/15 bg-white p-6 shadow-2xl">
+            <button
+              type="button"
+              onClick={() => setReviewsBarber(null)}
+              aria-label="Close reviews"
+              className="absolute right-4 top-4 p-1 text-black/60 hover:text-black cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <h3 className="font-display text-2xl font-semibold text-[#0D0D0F]">
+              {reviewsBarber.fullName} — Reviews
+            </h3>
+            <div className="mt-1.5">
+              <StarRatingBadge
+                rating={reviewsBarber.rating}
+                count={reviewsBarber.reviewCount}
+                size="md"
+              />
+            </div>
+            <div className="mt-5 space-y-3">
+              {reviews.filter((r) => r.barberId === reviewsBarber.id).length === 0 ? (
+                <div className="border border-dashed border-black/15 bg-[#F7F7F5] p-6 text-center text-xs text-black/60">
+                  No customer reviews yet. Only completed bookings can be reviewed.
+                </div>
+              ) : (
+                reviews
+                  .filter((r) => r.barberId === reviewsBarber.id)
+                  .map((rev) => (
+                    <div
+                      key={rev.id}
+                      className="border border-black/10 bg-[#F7F7F5] p-4 text-xs space-y-1"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-[#0D0D0F]">
+                          {rev.customerName}
+                        </span>
+                        <span className="inline-flex items-center gap-1 font-mono font-semibold text-[#061C5C]">
+                          <Star className="h-3.5 w-3.5 fill-[#F5C518] text-[#F5C518]" />
+                          {rev.rating}.0 · {RATING_LABELS[rev.rating] || ''}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-black/50">
+                        {rev.serviceName} · {new Date(rev.createdAt).toLocaleDateString()}
+                      </p>
+                      {rev.comment && (
+                        <p className="text-black/80 leading-relaxed pt-1">{rev.comment}</p>
+                      )}
+                    </div>
+                  ))
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Verified Rate & Review Modal (Completed Bookings Only) */}
+      {reviewAppt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <form
+            onSubmit={async (e) => {
+              e.preventDefault();
+              setSubmittingReview(true);
+              const res = await submitReview({
+                appointmentId: reviewAppt.id,
+                rating: reviewRating,
+                comment: reviewComment,
+              });
+              setSubmittingReview(false);
+              if (res.ok) setReviewAppt(null);
+            }}
+            className="relative w-full max-w-md border border-black/15 bg-white p-6 shadow-2xl space-y-4"
+          >
+            <button
+              type="button"
+              onClick={() => setReviewAppt(null)}
+              aria-label="Close review modal"
+              className="absolute right-4 top-4 p-1 text-black/60 hover:text-black cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <div>
+              <h3 className="font-display text-2xl font-semibold text-[#0D0D0F]">
+                Rate {reviewAppt.barberName}
+              </h3>
+              <p className="text-xs text-black/60 mt-1">
+                {reviewAppt.serviceName} · {formatDateDisplay(reviewAppt.date)} ({reviewAppt.id})
+              </p>
+            </div>
+            <StarRatingInput value={reviewRating} onChange={setReviewRating} />
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#0D0D0F]">
+                Write your review (optional)
+              </label>
+              <textarea
+                rows={3}
+                value={reviewComment}
+                onChange={(e) => setReviewComment(e.target.value)}
+                placeholder="Share your experience with the haircut, service, and punctuality..."
+                className="w-full border border-black/20 p-3 text-sm focus:border-[#061C5C] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setReviewAppt(null)}
+                className="border border-black/20 px-4 py-2 text-xs font-semibold text-[#0D0D0F]"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={submittingReview}
+                className="bg-[#061C5C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C] disabled:opacity-60"
+              >
+                {submittingReview ? 'Submitting...' : 'Submit Review'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Reschedule Appointment Modal */}
+      {rescheduleAppt && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="relative max-h-[85vh] w-full max-w-lg overflow-y-auto border border-black/15 bg-white p-6 shadow-2xl space-y-4">
+            <button
+              type="button"
+              onClick={() => setRescheduleAppt(null)}
+              aria-label="Close reschedule modal"
+              className="absolute right-4 top-4 p-1 text-black/60 hover:text-black cursor-pointer"
+            >
+              <X className="h-5 w-5" />
+            </button>
+            <div>
+              <h3 className="font-display text-2xl font-semibold text-[#0D0D0F]">
+                Reschedule Booking
+              </h3>
+              <p className="text-xs text-black/60 mt-1">
+                {rescheduleAppt.barberName} · {rescheduleAppt.serviceName} ({rescheduleAppt.serviceDuration} min)
+              </p>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#0D0D0F]">
+                Select New Date
+              </label>
+              <input
+                type="date"
+                min={getTodayISO()}
+                value={rescheduleDate}
+                onChange={(e) => {
+                  setRescheduleDate(e.target.value);
+                  setRescheduleTime('');
+                }}
+                className="w-full max-w-xs border border-black/20 px-3 py-2 font-mono text-sm focus:border-[#061C5C] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label className="mb-1.5 block text-xs font-semibold text-[#0D0D0F]">
+                Choose Open Time Slot
+              </label>
+              {rescheduleSlots.length === 0 ? (
+                <p className="text-xs text-black/55 border border-dashed border-black/15 bg-[#F7F7F5] p-4">
+                  No time slots available on this date. Try another day.
+                </p>
+              ) : (
+                <div className="grid grid-cols-3 gap-2">
+                  {rescheduleSlots.map((slot) => {
+                    const booked = slot.status === 'booked';
+                    const active = !booked && rescheduleTime === slot.start;
+                    return (
+                      <button
+                        key={slot.start}
+                        type="button"
+                        disabled={booked}
+                        onClick={() => setRescheduleTime(slot.start)}
+                        className={`border px-2 py-2 text-center font-mono text-xs transition-colors ${
+                          booked
+                            ? 'cursor-not-allowed border-black/10 bg-[#F3F3EF] text-black/35 line-through'
+                            : active
+                            ? 'border-[#061C5C] bg-[#061C5C] text-[#F5C518]'
+                            : 'border-black/15 bg-white hover:border-[#061C5C]'
+                        }`}
+                      >
+                        {slot.label}
+                        {booked && <span className="block text-[9px] text-[#991B1B]">Booked</span>}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setRescheduleAppt(null)}
+                className="border border-black/20 px-4 py-2 text-xs font-semibold text-[#0D0D0F]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={!rescheduleTime || rescheduleBusy}
+                onClick={async () => {
+                  if (!rescheduleTime) return;
+                  setRescheduleBusy(true);
+                  const res = await rescheduleAppointment(
+                    rescheduleAppt.id,
+                    rescheduleDate,
+                    rescheduleTime
+                  );
+                  setRescheduleBusy(false);
+                  if (res.ok) setRescheduleAppt(null);
+                }}
+                className="bg-[#061C5C] px-5 py-2 text-xs font-semibold text-white hover:bg-[#F5C518] hover:text-[#061C5C] disabled:opacity-50"
+              >
+                {rescheduleBusy ? 'Updating...' : 'Confirm Reschedule'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </DashboardShell>
   );
